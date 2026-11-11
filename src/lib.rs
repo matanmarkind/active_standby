@@ -160,7 +160,7 @@ pub use crate::types::UpdateTables;
 pub mod lockless {
 
     /// Premade structs which wrap standard collection in the active standby
-    /// model. This allows for the API to match RwLock<T> while under the hood
+    /// model. This allows for the API to match `RwLock<T>` while under the hood
     /// the active standby model works its magic. AsLockReadGuard is generic
     /// since only writes require a special API for active_standby.
     pub mod collections {
@@ -191,7 +191,7 @@ pub mod lockless {
 
 pub mod sync {
     /// Premade structs which wrap standard collection in the active standby
-    /// model. This allows for the API to match RwLock<T> while under the hood
+    /// model. This allows for the API to match `RwLock<T>` while under the hood
     /// the active standby model works its magic. AsLockReadGuard is generic
     /// since only writes require a special API for active_standby.
     pub mod collections {

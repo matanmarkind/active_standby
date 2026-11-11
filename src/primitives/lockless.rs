@@ -105,7 +105,7 @@ struct Writer<T> {
 /// users both read and write access to the tables.
 ///
 /// It is worth noting that this data structure should not be shared across
-/// threads/tasks. Rather think of it as closer to a parallel of Arc<RwLock>
+/// threads/tasks. Rather think of it as closer to a parallel of `Arc<RwLock>`
 /// than a plain RwLock. Meaning that each thread/task should get its own
 /// AsLockHandle (via clone).
 pub struct AsLockHandle<T> {
