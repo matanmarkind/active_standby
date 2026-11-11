@@ -100,12 +100,10 @@ impl<T> AsLock<T> {
     /// only be 1 AsLockWriteGuard at a time.
     ///
     /// This function may be slow because:
-    /// 1. Another AsLockWriteGuard exists. In practice this means lock contention on
-    ///    `ops_to_replay`.
-    /// 2. A AsLockReadGuard still points to the standby table, meaning that this
-    ///    AsLockReadGuard came into existence before the last AsLockWriteGuard was dropped.
-    /// 3. Replaying all of the updates that were applied to the last
-    ///    AsLockWriteGuard.
+    /// 1. Another write guard exists.
+    /// 2. A read guard still points to the standby table, meaning that said read guard came into
+    ///    existence before the last write guard was dropped.
+    /// 3. Replaying all of the updates that were applied to the last write guard.
     pub fn write(&self) -> AsLockWriteGuard<'_, T> {
         // Done first to ensure that writes are single threaded.
         let mut ops_to_replay = self.ops_to_replay.lock();
@@ -306,17 +304,6 @@ mod test {
         }
         fn apply_second(mut self, table: &mut Vec<T>) {
             (&mut self).apply(table);
-        }
-    }
-
-    /// This is an example of what not to do!
-    struct MutableRef {}
-    impl<'a, T> UpdateTables<'a, Vec<T>, &'a mut T> for MutableRef {
-        fn apply_first(&mut self, table: &'a mut Vec<T>) -> &'a mut T {
-            &mut table[0]
-        }
-        fn apply_second(self, table: &mut Vec<T>) {
-            let _ = &mut table[0];
         }
     }
 

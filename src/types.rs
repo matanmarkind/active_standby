@@ -78,13 +78,6 @@ pub struct RwLock<T> {
 }
 
 impl<T> RwLock<T> {
-    pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        #[cfg(loom)]
-        return self.inner.read().unwrap();
-        #[cfg(not(loom))]
-        return self.inner.read();
-    }
-
     /// Returns `None` if the lock is write locked, or if a writer is waiting
     /// for existing readers to release it. Never waits for the writer.
     pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
@@ -114,69 +107,65 @@ impl<T> RwLock<T> {
     }
 }
 
-/// Operations that update underlying data. Users mutate the tables by
-/// implementing this trait for each function to be performed on the tables. For
-/// examples check the README (or implementation of collections).
+/// An update to the tables, applied once to each of the two tables.
 ///
-/// Users must be careful to guarantee that apply_first and apply_second cause
-/// the tables to end up in the same state. They also must be certain not to use
-/// the return value to mutate the underlying table, since this likely can't be
-/// mimiced in 'apply_second', which will lead to divergent tables.
+/// `apply_first` runs immediately on the standby table, while the write guard
+/// is held, and its return value is handed back to the caller of
+/// `update_tables`. `apply_second` is stored and replayed later on the other
+/// table, when the next write guard is created. Readers always see one of the
+/// two tables, so both calls must leave their table in exactly the same state.
 ///
-/// It is *highly* discouraged to create updates which return mutable references
-/// to the table's internals. E.g:
+/// Nothing in the type system enforces this; it is a contract the implementor
+/// must uphold. Any change that reaches only one table makes the tables diverge
+/// silently: readers see different data depending on which table is active,
+/// and every later update is applied on top of two different states. In
+/// particular:
 ///
-///```rust
-/// # use active_standby::UpdateTables;
-/// struct MutableRef {}
+/// - `apply_first` and `apply_second` must make the same change, and that
+///   change must be deterministic (no randomness, clocks, or outside state that
+///   can differ between the two calls).
+/// - The return value of `apply_first` must not be used to mutate the table.
+///   The `'a` lifetime lets the return value borrow from the table, which is
+///   what allows updates like `Vec::drain` to return a `Drain<'a, T>`. It also
+///   allows returning `&'a mut` into the table, which the compiler accepts but
+///   which breaks the tables:
 ///
-/// impl<'a, T> UpdateTables<'a, Vec<T>, &'a mut T> for MutableRef {
-///    fn apply_first(&mut self, table: &'a mut Vec<T>) -> &'a mut T {
+/// ```
+/// use active_standby::{sync::AsLock, UpdateTables};
+///
+/// // Don't do this.
+/// struct FirstMut;
+/// impl<'a> UpdateTables<'a, Vec<i32>, &'a mut i32> for FirstMut {
+///     fn apply_first(&mut self, table: &'a mut Vec<i32>) -> &'a mut i32 {
 ///         &mut table[0]
-///    }
-///    fn apply_second(self, table: &mut Vec<T>) {
-///         &mut table[0];
-///    }
+///     }
+///     fn apply_second(self, _table: &mut Vec<i32>) {}
 /// }
+///
+/// let lock = AsLock::new(vec![1]);
+/// *lock.write().update_tables(FirstMut) = 5; // Only one table is changed.
+/// assert_eq!(*lock.read(), vec![5]);
+///
+/// drop(lock.write()); // Swaps the tables again.
+/// assert_eq!(*lock.read(), vec![1]); // The tables have diverged.
 /// ```
 ///
-/// Even without the explicit lifetime, which allows for mutable references,
-/// this issue is still possible.
+/// - Avoid interior mutability (`Cell`, `RefCell`, `Mutex`, atomics, ...) in
+///   the table's elements, including behind an `Arc`. Anything that can mutate
+///   an element through a shared reference, or through a value cloned out of
+///   the table, changes it outside of `UpdateTables`, so only one table sees
+///   the change (or, with a shared `Arc`, the change happens once instead of
+///   twice).
 ///
-/// ```rust
-/// use std::sync::Arc;
-/// use std::cell::RefCell;
-///
-/// fn ret_owned_value<T: Clone>(opt : &Vec<T>) -> T {
-///     opt[0].clone()
-/// }
-///
-/// fn main() {
-///     let opt = vec![Arc::new(RefCell::new(3)), Arc::new(RefCell::new(5))];
-///     let opt_ref = ret_owned_value(&opt);
-///     *opt_ref.borrow_mut() += 1;
-///     println!("{:?}, {:?}", opt_ref, opt);
-///     // prints: "RefCell { value: 4 }, [RefCell { value: 4 }, RefCell { value: 5 }]"
-/// }
-/// ```
-///
-/// Therefore it is also highly recommended not to include types that allow for
-/// interior mutability, since that can lead to the caller returning a reference
-/// to part of an underlying table. If the caller then mutates this outside of
-/// UpdateTables, this is can cause divergence between the tables since
-/// apply_second isn't aware of this mutation.
-///
-/// If the table holds large elements, a user may want to save memory by having
-/// Table<Arc\<T>>. This can be done safely so long as UpdateTables never
-/// mutates the value pointed to (T). UpdateTables may instead only update the
-/// Table by inserting and removing elements.
+/// Storing `Arc<T>` elements to avoid keeping two copies of large values is
+/// fine, as long as no update mutates the `T` they point to, and updates only
+/// insert and remove elements.
 pub trait UpdateTables<'a, T, R> {
     fn apply_first(&mut self, table: &'a mut T) -> R;
 
-    /// Unfortunately we can't offer a default implementationt to call
-    /// 'apply_first'. This is because we can't constrain 'apply_second' with a
-    /// lifetime on 'table' because this would mean that each update has a
-    /// unique type in 'apply_second', making it impossible for us to hold
-    /// 'ops_to_replay' since each op would have a different type.
+    /// There is no default implementation that calls `apply_first`, because
+    /// `apply_second` can't carry the `'a` lifetime: every update would then
+    /// have its own type, and the stored updates waiting to be replayed could
+    /// not be kept in a single list.
     fn apply_second(self, table: &mut T);
 }
