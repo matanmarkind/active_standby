@@ -15,7 +15,7 @@ mod loom_tests {
     struct AddOne {}
     impl<'a> UpdateTables<'a, i32, ()> for AddOne {
         fn apply_first(&mut self, table: &'a mut i32) {
-            *table = *table + 1;
+            *table += 1;
         }
         fn apply_second(mut self, table: &mut i32) {
             self.apply_first(table);
@@ -127,7 +127,7 @@ mod loom_tests {
 
                         *cond.lock().unwrap() += 1;
                         cv.notify_all();
-                        step_num = wait_while(&cv, cond.lock().unwrap(), |step| *step < 2).unwrap();
+                        step_num = wait_while(cv, cond.lock().unwrap(), |step| *step < 2).unwrap();
 
                         // Write while the other thread holds the AsLockReadGuard.
                         wg.update_tables(AddOne {});
@@ -145,7 +145,7 @@ mod loom_tests {
                 let rg;
                 {
                     let mut step_num =
-                        wait_while(&cv, cond.lock().unwrap(), |step| *step < 1).unwrap();
+                        wait_while(cv, cond.lock().unwrap(), |step| *step < 1).unwrap();
 
                     // Grab reader while holding the AsLockWriteGuard.
                     rg = table.read();
@@ -154,7 +154,7 @@ mod loom_tests {
                     *step_num += 1;
                     cv.notify_all();
                 }
-                let _step_num = wait_while(&cv, cond.lock().unwrap(), |step| *step < 3);
+                let _step_num = wait_while(cv, cond.lock().unwrap(), |step| *step < 3);
                 // Retaining the old reader will retain the old value.
                 assert_eq!(*rg, 0);
             }
