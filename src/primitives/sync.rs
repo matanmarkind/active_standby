@@ -7,7 +7,7 @@ use std::mem::ManuallyDrop;
 type OpsToReplay<T> = Mutex<Vec<Box<dyn FnOnce(&mut T) + Send>>>;
 type OpsToReplayGuard<'w, T> = MutexGuard<'w, Vec<Box<dyn FnOnce(&mut T) + Send>>>;
 
-/// Struct for holding tables that can be interacted with like an RwLock,
+/// Struct for holding tables that can be interacted with like an `RwLock`,
 /// including being shared across threads/tasks via Arc (as opposed to the
 /// lockless version which requires independent copies per thread/task).
 pub struct AsLock<T> {
@@ -20,7 +20,7 @@ pub struct AsLock<T> {
     standby_table: AtomicPtr<RwLock<T>>,
 
     /// Log of operations to be performed on the second table. This gets played
-    /// on the standby table when creating an AsLockWriteGuard, as opposed to when
+    /// on the standby table when creating an `AsLockWriteGuard`, as opposed to when
     /// dropping it, to minimize lock contention. This is in the hopes that by
     /// waiting until the next time a `AsLockWriteGuard` is created, we give the
     /// readers time to switch to reading from the new `active_table`.
@@ -103,8 +103,8 @@ impl<T> AsLock<T> {
         }
     }
 
-    /// Create an AsLockWriteGuard to allow users to update the the data. There will
-    /// only be 1 AsLockWriteGuard at a time.
+    /// Create an `AsLockWriteGuard` to allow users to update the the data. There will
+    /// only be 1 `AsLockWriteGuard` at a time.
     ///
     /// This function may be slow because:
     /// 1. Another write guard exists.
@@ -179,15 +179,15 @@ impl<T: fmt::Debug> fmt::Debug for AsLock<T> {
     }
 }
 
-impl<'w, T> AsLockWriteGuard<'w, T> {
+impl<T> AsLockWriteGuard<'_, T> {
     /// Takes an update which will change the state of the underlying data. This
-    /// is done through the interface of UpdateTables.
+    /// is done through the interface of `UpdateTables`.
     ///
     /// Users should never use the return value to directly mutate the tables,
     /// since this will lead to them going out of sync.
     ///
     /// The update passed in must be valid for 'static because it will outlive
-    /// the AsLockWriteGuard taking the update, so we can't make any limitations on
+    /// the `AsLockWriteGuard` taking the update, so we can't make any limitations on
     /// it.
     pub fn update_tables<'a, R>(
         &'a mut self,
@@ -206,7 +206,7 @@ impl<'w, T> AsLockWriteGuard<'w, T> {
     /// convenience. Only allows return values that own their data.
     ///
     /// TODO: Consider allowing return values that have lifetimes, this should
-    /// likely be as safe as the explicit UpdateTables trait.
+    /// likely be as safe as the explicit `UpdateTables` trait.
     pub fn update_tables_closure<R>(
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
@@ -221,7 +221,7 @@ impl<'w, T> AsLockWriteGuard<'w, T> {
     }
 }
 
-impl<'w, T> Drop for AsLockWriteGuard<'w, T> {
+impl<T> Drop for AsLockWriteGuard<'_, T> {
     fn drop(&mut self) {
         // SAFETY: We must guarantee that all calls to AsLockWriteGuard::drop drop
         // self.guard to unlock the table.
@@ -262,19 +262,19 @@ impl<'w, T> Drop for AsLockWriteGuard<'w, T> {
     }
 }
 
-impl<'w, T> std::ops::Deref for AsLockWriteGuard<'w, T> {
+impl<T> std::ops::Deref for AsLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
         &self.guard
     }
 }
 
-impl<'w, T: fmt::Debug> fmt::Debug for AsLockWriteGuard<'w, T> {
+impl<T: fmt::Debug> fmt::Debug for AsLockWriteGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        use std::ops::Deref;
+        
         f.debug_struct("AsLockWriteGuard")
             .field("num_ops_to_replay", &self.ops_to_replay.len())
-            .field("standby_table", self.deref())
+            .field("standby_table", &**self)
             .finish()
     }
 }
@@ -450,19 +450,19 @@ mod test {
     fn debug_str() {
         let aslock = AsLock::<Vec<i32>>::default();
         assert_eq!(
-            format!("{:?}", aslock),
+            format!("{aslock:?}"),
             "AsLock { num_ops_to_replay: 0, standby_table: [], active_table: [] }"
         );
         {
             let mut wg = aslock.write();
             wg.update_tables(PushVec { value: 2 });
             assert_eq!(
-                format!("{:?}", wg),
+                format!("{wg:?}"),
                 "AsLockWriteGuard { num_ops_to_replay: 1, standby_table: [2] }"
             );
         }
         assert_eq!(
-            format!("{:?}", aslock),
+            format!("{aslock:?}"),
             "AsLock { num_ops_to_replay: 1, standby_table: [2], active_table: [2] }"
         );
         // The aliased sync lock shows up in this debug. What we mostly care

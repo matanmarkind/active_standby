@@ -15,7 +15,7 @@ where
     T: Clone,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.push(self.value.clone())
+        table.push(self.value.clone());
     }
     fn apply_second(self, table: &mut Vec<T>) {
         table.push(self.value); // Move the value instead of cloning.
@@ -32,11 +32,11 @@ where
     T: Clone,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.insert(self.index, self.element.clone())
+        table.insert(self.index, self.element.clone());
     }
     fn apply_second(self, table: &mut Vec<T>) {
         // Move the value instead of cloning.
-        table.insert(self.index, self.element)
+        table.insert(self.index, self.element);
     }
 }
 
@@ -49,7 +49,7 @@ where
     T: Clone,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.append(&mut self.value.clone())
+        table.append(&mut self.value.clone());
     }
     fn apply_second(mut self, table: &mut Vec<T>) {
         table.append(&mut self.value);
@@ -66,7 +66,7 @@ where
     F: Clone + FnMut() -> T,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.resize_with(self.new_len, self.f.clone())
+        table.resize_with(self.new_len, self.f.clone());
     }
     fn apply_second(self, table: &mut Vec<T>) {
         table.resize_with(self.new_len, self.f);
@@ -83,7 +83,7 @@ where
     T: Clone,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.extend_from_within(self.range.clone())
+        table.extend_from_within(self.range.clone());
     }
     fn apply_second(self, table: &mut Vec<T>) {
         table.extend_from_within(self.range);
@@ -115,10 +115,10 @@ where
     F: 'static + Clone + FnMut(&T) -> bool,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.retain(self.f.clone())
+        table.retain(self.f.clone());
     }
     fn apply_second(self, table: &mut Vec<T>) {
-        table.retain(self.f)
+        table.retain(self.f);
     }
 }
 
@@ -132,10 +132,10 @@ where
     K: PartialEq<K>,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.dedup_by_key(self.f.clone())
+        table.dedup_by_key(self.f.clone());
     }
     fn apply_second(self, table: &mut Vec<T>) {
-        table.dedup_by_key(self.f)
+        table.dedup_by_key(self.f);
     }
 }
 
@@ -148,10 +148,10 @@ where
     F: 'static + Clone + FnMut(&mut T, &mut T) -> bool,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.dedup_by(self.f.clone())
+        table.dedup_by(self.f.clone());
     }
     fn apply_second(self, table: &mut Vec<T>) {
-        table.dedup_by(self.f)
+        table.dedup_by(self.f);
     }
 }
 
@@ -164,42 +164,42 @@ where
     F: Clone + FnMut(&T, &T) -> std::cmp::Ordering,
 {
     fn apply_first(&mut self, table: &'a mut Vec<T>) {
-        table.sort_by(self.f.clone())
+        table.sort_by(self.f.clone());
     }
     fn apply_second(self, table: &mut Vec<T>) {
-        table.sort_by(self.f)
+        table.sort_by(self.f);
     }
 }
 
-/// Implementation of Vec for use in the active_standby model.
+/// Implementation of Vec for use in the `active_standby` model.
 /// `lockless::AsLockHandle<T>`, should function similarly to
 /// `Arc<RwLock<Vec<T>>>`.
 pub mod lockless {
     use super::*;
     crate::generate_lockless_aslockhandle!(Vec<T>);
 
-    impl<'w, T> AsLockWriteGuard<'w, T>
+    impl<T> AsLockWriteGuard<'_, T>
     where
         T: 'static + Clone + Send,
     {
         pub fn push(&mut self, value: T) {
-            self.guard.update_tables(Push { value })
+            self.guard.update_tables(Push { value });
         }
 
         pub fn append(&mut self, other: &mut Vec<T>) {
             self.guard.update_tables(Append {
                 value: std::mem::take(other),
-            })
+            });
         }
 
         pub fn insert(&mut self, index: usize, element: T) {
-            self.guard.update_tables(Insert { index, element })
+            self.guard.update_tables(Insert { index, element });
         }
     }
 
-    impl<'w, T> AsLockWriteGuard<'w, T> {
+    impl<T> AsLockWriteGuard<'_, T> {
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn pop(&mut self) -> Option<T> {
@@ -208,17 +208,17 @@ pub mod lockless {
 
         pub fn reverse(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.reverse())
+                .update_tables_closure(move |table| table.reverse());
         }
 
         pub fn reserve(&mut self, additional: usize) {
             self.guard
-                .update_tables_closure(move |table| table.reserve(additional))
+                .update_tables_closure(move |table| table.reserve(additional));
         }
 
         pub fn reserve_exact(&mut self, additional: usize) {
             self.guard
-                .update_tables_closure(move |table| table.reserve_exact(additional))
+                .update_tables_closure(move |table| table.reserve_exact(additional));
         }
 
         // pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
@@ -233,17 +233,17 @@ pub mod lockless {
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit())
+                .update_tables_closure(move |table| table.shrink_to_fit());
         }
 
         pub fn shrink_to(&mut self, min_capacity: usize) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to(min_capacity))
+                .update_tables_closure(move |table| table.shrink_to(min_capacity));
         }
 
         pub fn truncate(&mut self, len: usize) {
             self.guard
-                .update_tables_closure(move |table| table.truncate(len))
+                .update_tables_closure(move |table| table.truncate(len));
         }
 
         pub fn swap_remove(&mut self, index: usize) -> T {
@@ -261,21 +261,21 @@ pub mod lockless {
             R: 'static + Clone + Send + RangeBounds<usize>,
             T: Clone,
         {
-            self.guard.update_tables(ExtendFromWithin { range })
+            self.guard.update_tables(ExtendFromWithin { range });
         }
 
         pub fn retain<F>(&mut self, f: F)
         where
             F: 'static + Clone + Send + FnMut(&T) -> bool,
         {
-            self.guard.update_tables(Retain { f })
+            self.guard.update_tables(Retain { f });
         }
 
         pub fn resize_with<F>(&mut self, new_len: usize, f: F)
         where
             F: 'static + Clone + Send + FnMut() -> T,
         {
-            self.guard.update_tables(ResizeWith { new_len, f })
+            self.guard.update_tables(ResizeWith { new_len, f });
         }
 
         pub fn dedup_by_key<F, K>(&mut self, f: F)
@@ -283,48 +283,48 @@ pub mod lockless {
             F: 'static + Clone + Send + FnMut(&mut T) -> K,
             K: 'static + PartialEq<K>, // Shouldn't need a lifetime.
         {
-            self.guard.update_tables(DedupByKey { f })
+            self.guard.update_tables(DedupByKey { f });
         }
 
         pub fn dedup_by<F>(&mut self, f: F)
         where
             F: 'static + Clone + Send + FnMut(&mut T, &mut T) -> bool,
         {
-            self.guard.update_tables(DedupBy { f })
+            self.guard.update_tables(DedupBy { f });
         }
 
         pub fn sort_by<F>(&mut self, f: F)
         where
             F: 'static + Clone + Send + FnMut(&T, &T) -> std::cmp::Ordering,
         {
-            self.guard.update_tables(SortBy { f })
+            self.guard.update_tables(SortBy { f });
         }
     }
 
-    impl<'w, T> AsLockWriteGuard<'w, T>
+    impl<T> AsLockWriteGuard<'_, T>
     where
         T: Ord,
     {
         pub fn sort(&mut self) {
-            self.guard.update_tables_closure(move |table| table.sort())
+            self.guard.update_tables_closure(move |table| table.sort());
         }
 
         pub fn sort_unstable(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.sort_unstable())
+                .update_tables_closure(move |table| table.sort_unstable());
         }
     }
 
-    impl<'w, T> AsLockWriteGuard<'w, T>
+    impl<T> AsLockWriteGuard<'_, T>
     where
         T: PartialEq<T>,
     {
         pub fn dedup(&mut self) {
-            self.guard.update_tables_closure(|table| table.dedup())
+            self.guard.update_tables_closure(|table| table.dedup());
         }
     }
 
-    impl<'w, 'a, T> AsLockWriteGuard<'w, T> {
+    impl<'a, T> AsLockWriteGuard<'_, T> {
         pub fn drain<R>(&'a mut self, range: R) -> std::vec::Drain<'a, T>
         where
             R: 'static + Clone + Send + RangeBounds<usize>,
@@ -334,34 +334,34 @@ pub mod lockless {
     }
 }
 
-/// Implementation of Vec for use in the active_standby model.
+/// Implementation of Vec for use in the `active_standby` model.
 /// `sync::AsLock<T>`, should function similarly to `RwLock<Vec<T>>`.
 pub mod sync {
     use super::*;
     crate::generate_sync_aslock!(Vec<T>);
 
-    impl<'w, T> AsLockWriteGuard<'w, T>
+    impl<T> AsLockWriteGuard<'_, T>
     where
         T: 'static + Clone + Send,
     {
         pub fn push(&mut self, value: T) {
-            self.guard.update_tables(Push { value })
+            self.guard.update_tables(Push { value });
         }
 
         pub fn append(&mut self, other: &mut Vec<T>) {
             self.guard.update_tables(Append {
                 value: std::mem::take(other),
-            })
+            });
         }
 
         pub fn insert(&mut self, index: usize, element: T) {
-            self.guard.update_tables(Insert { index, element })
+            self.guard.update_tables(Insert { index, element });
         }
     }
 
-    impl<'w, T> AsLockWriteGuard<'w, T> {
+    impl<T> AsLockWriteGuard<'_, T> {
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
         pub fn pop(&mut self) -> Option<T> {
             self.guard.update_tables_closure(move |table| table.pop())
@@ -369,12 +369,12 @@ pub mod sync {
 
         pub fn reserve(&mut self, additional: usize) {
             self.guard
-                .update_tables_closure(move |table| table.reserve(additional))
+                .update_tables_closure(move |table| table.reserve(additional));
         }
 
         pub fn reserve_exact(&mut self, additional: usize) {
             self.guard
-                .update_tables_closure(move |table| table.reserve_exact(additional))
+                .update_tables_closure(move |table| table.reserve_exact(additional));
         }
 
         // pub fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
@@ -389,17 +389,17 @@ pub mod sync {
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit())
+                .update_tables_closure(move |table| table.shrink_to_fit());
         }
 
         pub fn shrink_to(&mut self, min_capacity: usize) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to(min_capacity))
+                .update_tables_closure(move |table| table.shrink_to(min_capacity));
         }
 
         pub fn truncate(&mut self, len: usize) {
             self.guard
-                .update_tables_closure(move |table| table.truncate(len))
+                .update_tables_closure(move |table| table.truncate(len));
         }
 
         pub fn swap_remove(&mut self, index: usize) -> T {
@@ -417,21 +417,21 @@ pub mod sync {
             R: 'static + Clone + Send + RangeBounds<usize>,
             T: Clone,
         {
-            self.guard.update_tables(ExtendFromWithin { range })
+            self.guard.update_tables(ExtendFromWithin { range });
         }
 
         pub fn retain<F>(&mut self, f: F)
         where
             F: 'static + Clone + Send + FnMut(&T) -> bool,
         {
-            self.guard.update_tables(Retain { f })
+            self.guard.update_tables(Retain { f });
         }
 
         pub fn resize_with<F>(&mut self, new_len: usize, f: F)
         where
             F: 'static + Clone + Send + FnMut() -> T,
         {
-            self.guard.update_tables(ResizeWith { new_len, f })
+            self.guard.update_tables(ResizeWith { new_len, f });
         }
 
         pub fn dedup_by_key<F, K>(&mut self, f: F)
@@ -439,48 +439,48 @@ pub mod sync {
             F: 'static + Clone + Send + FnMut(&mut T) -> K,
             K: 'static + PartialEq<K>, // Shouldn't need a lifetime.
         {
-            self.guard.update_tables(DedupByKey { f })
+            self.guard.update_tables(DedupByKey { f });
         }
 
         pub fn dedup_by<F>(&mut self, f: F)
         where
             F: 'static + Clone + Send + FnMut(&mut T, &mut T) -> bool,
         {
-            self.guard.update_tables(DedupBy { f })
+            self.guard.update_tables(DedupBy { f });
         }
 
         pub fn sort_by<F>(&mut self, f: F)
         where
             F: 'static + Clone + Send + FnMut(&T, &T) -> std::cmp::Ordering,
         {
-            self.guard.update_tables(SortBy { f })
+            self.guard.update_tables(SortBy { f });
         }
     }
 
-    impl<'w, T> AsLockWriteGuard<'w, T>
+    impl<T> AsLockWriteGuard<'_, T>
     where
         T: Ord,
     {
         pub fn sort(&mut self) {
-            self.guard.update_tables_closure(move |table| table.sort())
+            self.guard.update_tables_closure(move |table| table.sort());
         }
 
         pub fn sort_unstable(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.sort_unstable())
+                .update_tables_closure(move |table| table.sort_unstable());
         }
     }
 
-    impl<'w, T> AsLockWriteGuard<'w, T>
+    impl<T> AsLockWriteGuard<'_, T>
     where
         T: PartialEq<T>,
     {
         pub fn dedup(&mut self) {
-            self.guard.update_tables_closure(|table| table.dedup())
+            self.guard.update_tables_closure(|table| table.dedup());
         }
     }
 
-    impl<'w, 'a, T> AsLockWriteGuard<'w, T> {
+    impl<'a, T> AsLockWriteGuard<'_, T> {
         pub fn drain<R>(&'a mut self, range: R) -> std::vec::Drain<'a, T>
         where
             R: 'static + Clone + Send + RangeBounds<usize>,
@@ -552,7 +552,7 @@ mod lockless_test {
         let table = lockless::AsLockHandle::<i32>::default();
         let mut other = vec![1, 2, 3];
         table.write().append(&mut other);
-        assert!(other.is_empty());
+        assert_eq!(other, [] as [i32; 0]);
         assert_tables_eq!(table, vec![1, 2, 3]);
     }
 
@@ -825,12 +825,12 @@ mod lockless_test {
             table.write().push(12);
         }
 
-        assert_eq!(format!("{:?}", table), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: [], active_table: [12] }",);
+        assert_eq!(format!("{table:?}"), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: [], active_table: [12] }");
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: [12] }",
         );
-        assert_eq!(format!("{:?}", table.read()), "[12]",);
+        assert_eq!(format!("{:?}", table.read()), "[12]");
     }
 
     #[test]
@@ -929,7 +929,7 @@ mod sync_test {
         let table = sync::AsLock::<i32>::default();
         let mut other = vec![1, 2, 3];
         table.write().append(&mut other);
-        assert!(other.is_empty());
+        assert_eq!(other, [] as [i32; 0]);
         assert_tables_eq!(table, vec![1, 2, 3]);
     }
 
@@ -1169,14 +1169,14 @@ mod sync_test {
         table.write().push(12);
 
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLock { num_ops_to_replay: 1, standby_table: [12], active_table: [12] }",
         );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: [12] }",
         );
-        assert_eq!(format!("{:?}", table.read()), "[12]",);
+        assert_eq!(format!("{:?}", table.read()), "[12]");
     }
 
     #[test]

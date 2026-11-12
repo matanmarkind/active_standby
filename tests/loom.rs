@@ -22,7 +22,7 @@ mod loom_tests {
         }
     }
     struct SetZero {}
-    impl<'a> UpdateTables<'a, i32, ()> for SetZero {
+    impl UpdateTables<'_, i32, ()> for SetZero {
         fn apply_first(&mut self, table: &mut i32) {
             *table = 0;
         }

@@ -16,7 +16,7 @@ pub(crate) fn fence(ord: Ordering) {
         // for example), and some false negatives (`Relaxed` is weaker than `Acquire`),
         // but it's the best we can do for the time being.
     }
-    loom::sync::atomic::fence(Ordering::Acquire)
+    loom::sync::atomic::fence(Ordering::Acquire);
 }
 
 #[cfg(not(loom))]

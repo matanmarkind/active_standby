@@ -52,21 +52,21 @@ where
     F: 'static + Clone + FnMut(&K, &mut V) -> bool,
 {
     fn apply_first(&mut self, table: &'a mut HashMap<K, V>) {
-        table.retain(self.f.clone())
+        table.retain(self.f.clone());
     }
     fn apply_second(self, table: &mut HashMap<K, V>) {
-        table.retain(self.f)
+        table.retain(self.f);
     }
 }
 
-/// Implementation of HashMap for use in the active_standby model.
+/// Implementation of `HashMap` for use in the `active_standby` model.
 /// `lockless::AsLockHandle<K, V>`, should function similarly to
 /// `Arc<RwLock<HashMap<K, V>>>`.
 pub mod lockless {
     use super::*;
     crate::generate_lockless_aslockhandle!(HashMap<K, V>);
 
-    impl<'w, 'a, K, V> AsLockWriteGuard<'w, K, V>
+    impl<'a, K, V> AsLockWriteGuard<'_, K, V>
     where
         K: 'static + Eq + Hash + Clone + Send,
         V: 'static + Clone + Send,
@@ -76,7 +76,7 @@ pub mod lockless {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
@@ -99,12 +99,12 @@ pub mod lockless {
 
         pub fn reserve(&mut self, additional: usize) {
             self.guard
-                .update_tables_closure(move |table| table.reserve(additional))
+                .update_tables_closure(move |table| table.reserve(additional));
         }
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit())
+                .update_tables_closure(move |table| table.shrink_to_fit());
         }
 
         pub fn drain(&'a mut self) -> std::collections::hash_map::Drain<'a, K, V> {
@@ -118,19 +118,19 @@ pub mod lockless {
             self.guard.update_tables(Retain {
                 f,
                 _compile_k_v: std::marker::PhantomData,
-            })
+            });
         }
     }
 }
 
-/// Implementation of HashMap for use in the active_standby model.
+/// Implementation of `HashMap` for use in the `active_standby` model.
 /// `sync::AsLock<K, V>`, should function similarly to `RwLock<HashMap<K,
 /// V>>`.
 pub mod sync {
     use super::*;
     crate::generate_sync_aslock!(HashMap<K, V>);
 
-    impl<'w, 'a, K, V> AsLockWriteGuard<'w, K, V>
+    impl<'a, K, V> AsLockWriteGuard<'_, K, V>
     where
         K: 'static + Eq + Hash + Clone + Send,
         V: 'static + Clone + Send,
@@ -140,7 +140,7 @@ pub mod sync {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
@@ -163,12 +163,12 @@ pub mod sync {
 
         pub fn reserve(&mut self, additional: usize) {
             self.guard
-                .update_tables_closure(move |table| table.reserve(additional))
+                .update_tables_closure(move |table| table.reserve(additional));
         }
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit())
+                .update_tables_closure(move |table| table.shrink_to_fit());
         }
 
         pub fn drain(&'a mut self) -> std::collections::hash_map::Drain<'a, K, V> {
@@ -182,7 +182,7 @@ pub mod sync {
             self.guard.update_tables(Retain {
                 f,
                 _compile_k_v: std::marker::PhantomData,
-            })
+            });
         }
     }
 }
@@ -326,12 +326,12 @@ mod lockless_test {
             wg.insert(12, -1);
         }
 
-        assert_eq!(format!("{:?}", table), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12: -1} }");
+        assert_eq!(format!("{table:?}"), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12: -1} }");
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: {12: -1} }",
         );
-        assert_eq!(format!("{:?}", table.read()), "{12: -1}",);
+        assert_eq!(format!("{:?}", table.read()), "{12: -1}");
     }
 }
 
@@ -476,13 +476,13 @@ mod sync_test {
         }
 
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLock { num_ops_to_replay: 1, standby_table: {12: -1}, active_table: {12: -1} }",
         );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: {12: -1} }",
         );
-        assert_eq!(format!("{:?}", table.read()), "{12: -1}",);
+        assert_eq!(format!("{:?}", table.read()), "{12: -1}");
     }
 }

@@ -1,5 +1,5 @@
 /// Benchmarks for the table, using criterion so they run on stable. (example
-/// invocations in tests/tests_script.sh)
+/// invocations in `tests/tests_script.sh`)
 ///
 ///     $ cargo bench                    # everything
 ///     $ cargo bench -- rguard/lockless # filter by regex on the benchmark id
@@ -11,10 +11,10 @@
 ///
 ///     $ rustup component add --toolchain nightly rust-src
 ///
-/// See historical benchmark results in "active_standby/benches/records/".
+/// See historical benchmark results in "`active_standby/benches/records`/".
 use active_standby::UpdateTables;
 use criterion::{criterion_group, criterion_main, BenchmarkId, Bencher, Criterion};
-use more_asserts::*;
+use more_asserts::assert_gt;
 use parking_lot::RwLock;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +31,7 @@ impl<'a> UpdateTables<'a, i32, ()> for AddOne {
 }
 
 struct SetZero {}
-impl<'a> UpdateTables<'a, i32, ()> for SetZero {
+impl UpdateTables<'_, i32, ()> for SetZero {
     fn apply_first(&mut self, table: &mut i32) {
         *table = 0;
     }
@@ -43,12 +43,12 @@ impl<'a> UpdateTables<'a, i32, ()> for SetZero {
 pub mod lockless {
     active_standby::generate_lockless_aslockhandle!(i32);
 
-    impl<'w> AsLockWriteGuard<'w> {
+    impl AsLockWriteGuard<'_> {
         pub fn add_one(&mut self) {
-            self.guard.update_tables(super::AddOne {})
+            self.guard.update_tables(super::AddOne {});
         }
         pub fn set_zero(&mut self) {
-            self.guard.update_tables(super::SetZero {})
+            self.guard.update_tables(super::SetZero {});
         }
     }
 }
@@ -56,12 +56,12 @@ pub mod lockless {
 pub mod sync {
     active_standby::generate_sync_aslock!(i32);
 
-    impl<'w> AsLockWriteGuard<'w> {
+    impl AsLockWriteGuard<'_> {
         pub fn add_one(&mut self) {
-            self.guard.update_tables(super::AddOne {})
+            self.guard.update_tables(super::AddOne {});
         }
         pub fn set_zero(&mut self) {
-            self.guard.update_tables(super::SetZero {})
+            self.guard.update_tables(super::SetZero {});
         }
     }
 }

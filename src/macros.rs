@@ -6,23 +6,23 @@
 // - doc tests mock another crate utilizing the macro.
 
 /// These macros automatically generates an easy to use interface for
-/// interacting with an ActiveStandby data structure. Note that this is done for
-/// each underlying table, as opposed to an RwLock which is generic over all
+/// interacting with an `ActiveStandby` data structure. Note that this is done for
+/// each underlying table, as opposed to an `RwLock` which is generic over all
 /// underlying types.
 ///
 /// Using the plain AsLockHandle/AsLock requires users to call to the
-/// `update_tables` interface as oppossed to an RwLock which lets users directly
+/// `update_tables` interface as oppossed to an `RwLock` which lets users directly
 /// mutate their desired table. Using these macros allows client libraries to
 /// create interfaces (per container), which wrap the calls to `update_tables`
-/// and allows for a UI much like a plain RwLock.
+/// and allows for a UI much like a plain `RwLock`.
 ///
 /// This macro is valid for templated types. The macro can't handle paths, so
-/// you can't pass 'std::collections::HashMap'. In such a case just put the
+/// you can't pass '`std::collections::HashMap`'. In such a case just put the
 /// `use` statement in the module.
 ///
 // TODO: Is there some way to get all of the mutable methods of Table and
 // automatically generate `UpdateTables` wrappers for them?
-/// Generates a lockless::AsLockHandle for the type passed in.
+/// Generates a `lockless::AsLockHandle` for the type passed in.
 #[macro_export]
 macro_rules! generate_lockless_aslockhandle {
     ( $Table:ident
@@ -149,21 +149,21 @@ macro_rules! generate_lockless_aslockhandle {
 }
 
 /// These macros automatically generates an easy to use interface for
-/// interacting with an ActiveStandby data structure. Note that this is done for
-/// each underlying table, as opposed to an RwLock which is generic over all
+/// interacting with an `ActiveStandby` data structure. Note that this is done for
+/// each underlying table, as opposed to an `RwLock` which is generic over all
 /// underlying types.
 ///
 /// Using the plain AsLockHandle/AsLock requires users to call to the
-/// `update_tables` interface as oppossed to an RwLock which lets users directly
+/// `update_tables` interface as oppossed to an `RwLock` which lets users directly
 /// mutate their desired table. Using these macros allows client libraries to
 /// create interfaces (per container), which wrap the calls to `update_tables`
-/// and allows for a UI much like a plain RwLock.
+/// and allows for a UI much like a plain `RwLock`.
 ///
 /// This macro is valid for templated types. The macro can't handle paths, so
-/// you can't pass 'std::collections::HashMap'. In such a case just put the
+/// you can't pass '`std::collections::HashMap`'. In such a case just put the
 /// `use` statement in the module.
 ///
-/// Generates a sync::AsLock for the type passed in.
+/// Generates a `sync::AsLock` for the type passed in.
 #[macro_export]
 macro_rules! generate_sync_aslock {
     ( $Table:ident

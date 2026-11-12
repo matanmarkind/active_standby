@@ -1,8 +1,8 @@
 /// This contains the primitives for building the lockless interface for
-/// active_standby. The public interface is made up of:
-/// - AsLockHandle - analagous to Arc<RwLock>.
-/// - AsLockWriteGuard - analagous to RwLockAsLockWriteGuard.
-/// - AsLockReadGuard - analagous to RwLockReadGuard.
+/// `active_standby`. The public interface is made up of:
+/// - `AsLockHandle` - analagous to Arc<RwLock>.
+/// - `AsLockWriteGuard` - analagous to `RwLockAsLockWriteGuard`.
+/// - `AsLockReadGuard` - analagous to `RwLockReadGuard`.
 ///
 /// A high level outline of how this is achieved and the required invariants to
 /// guarantee safety:
@@ -11,7 +11,7 @@
 /// never blocked each reader will contain:
 /// 1. An epoch counter, which is used for synchronization. This prevents Reader
 ///    from being Sync, requiring each task/thread to have its own Reader.
-/// 2. A pointer to the active_table which is always usable.
+/// 2. A pointer to the `active_table` which is always usable.
 ///
 /// This simplicity pushes the synchronization complexity onto the Writer, who
 /// must handle the following responsibilities:
@@ -24,10 +24,10 @@
 ///    counter to allow the Writer to act properly.
 /// 4. Create new Readers.
 ///
-/// In order to wrap these together we expose the AsLockHandle, which is Send,
-/// but not Sync, since each one holds its own reader. AsLockHandle must
+/// In order to wrap these together we expose the `AsLockHandle`, which is Send,
+/// but not Sync, since each one holds its own reader. `AsLockHandle` must
 /// guarantee that calls to Writer, which is shared between are tasks/threads,
-/// are single threaded, as Writer does update the systems state. AsLockHandle
+/// are single threaded, as Writer does update the systems state. `AsLockHandle`
 /// must also guarantee that Writer outlives all Readers since Writer owns the
 /// tables.
 use crate::types::*;
@@ -109,13 +109,13 @@ struct Writer<T> {
     blocking_readers: std::collections::HashMap<usize, usize>,
 }
 
-/// Public primitive for building lockess active_standby data structures. Give
+/// Public primitive for building lockess `active_standby` data structures. Give
 /// users both read and write access to the tables.
 ///
 /// It is worth noting that this data structure should not be shared across
 /// threads/tasks. Rather think of it as closer to a parallel of `Arc<RwLock>`
-/// than a plain RwLock. Meaning that each thread/task should get its own
-/// AsLockHandle (via clone).
+/// than a plain `RwLock`. Meaning that each thread/task should get its own
+/// `AsLockHandle` (via clone).
 pub struct AsLockHandle<T> {
     writer: Arc<Mutex<Writer<T>>>,
     reader: Reader<T>,
@@ -131,7 +131,7 @@ pub struct AsLockHandle<T> {
     _send_like_arc_rwlock: std::marker::PhantomData<std::sync::Arc<std::sync::RwLock<T>>>,
 }
 
-/// Interface for updating the tables. Produced by the AsLockHandle, not the
+/// Interface for updating the tables. Produced by the `AsLockHandle`, not the
 /// Writer.
 pub struct AsLockWriteGuard<'w, T> {
     writer: MutexGuard<'w, Writer<T>>,
@@ -141,13 +141,13 @@ impl<T> Reader<T> {
     /// Obtain a read guard with which to inspect the active table.
     ///
     /// This should never block free since there is nothing to lock, and the
-    /// Writer is responsible for never mutating the table that an AsLockReadGuard
+    /// Writer is responsible for never mutating the table that an `AsLockReadGuard`
     /// points to.
     ///
     /// The steps involved are:
     /// 1. Arc dereference to shared state.
-    /// 2. AtomicUsize increment to lock the table.
-    /// 3. AtomicPtr load to the table.
+    /// 2. `AtomicUsize` increment to lock the table.
+    /// 3. `AtomicPtr` load to the table.
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
         // 1. Load the shared state.
         let TableAndEpoch { table, epoch } = &*self.sync_state;
@@ -198,7 +198,7 @@ impl<T: fmt::Debug> fmt::Debug for Reader<T> {
     }
 }
 
-impl<'r, T> Drop for AsLockReadGuard<'r, T> {
+impl<T> Drop for AsLockReadGuard<'_, T> {
     /// Update the epoch counter to notify the Writer that we are done using the
     /// active table and so it is available for use as the new standby table.
     fn drop(&mut self) {
@@ -208,14 +208,14 @@ impl<'r, T> Drop for AsLockReadGuard<'r, T> {
     }
 }
 
-impl<'r, T> std::ops::Deref for AsLockReadGuard<'r, T> {
+impl<T> std::ops::Deref for AsLockReadGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
         self.active_table
     }
 }
 
-impl<'r, T: fmt::Debug> fmt::Debug for AsLockReadGuard<'r, T> {
+impl<T: fmt::Debug> fmt::Debug for AsLockReadGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.active_table.fmt(f)
     }
@@ -256,8 +256,8 @@ impl<T> Writer<T> {
     /// Creates a new `Reader`.
     ///
     /// Note that `Reader` creation is somewhat delicate since if it races with
-    /// a swap, we may have a `Reader` pointing to the standby_table. This is
-    /// covered though since Writer single threaded (enforced by AsLockHandle).
+    /// a swap, we may have a `Reader` pointing to the `standby_table`. This is
+    /// covered though since Writer single threaded (enforced by `AsLockHandle`).
     pub fn new_reader(&mut self) -> Reader<T> {
         let readers = Arc::clone(&self.readers);
 
@@ -282,7 +282,7 @@ impl<T> Writer<T> {
     }
 
     /// Hangs until the standby table is free of `AsLockReadGuards` which point to it.
-    /// This means that the Writer can produce an AsLockWriteGuard to it and perform
+    /// This means that the Writer can produce an `AsLockWriteGuard` to it and perform
     /// updates.
     fn await_standby_table_free(&mut self) {
         while !self.blocking_readers.is_empty() {
@@ -339,7 +339,7 @@ impl<T> AsLockHandle<T> {
     /// Obtain a read guard with which to inspect the active table.
     ///
     /// This is wait free since there is nothing to lock, and the Writer is
-    /// responsible for never mutating the table that an AsLockReadGuard points to.
+    /// responsible for never mutating the table that an `AsLockReadGuard` points to.
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
         self.reader.read()
     }
@@ -347,7 +347,7 @@ impl<T> AsLockHandle<T> {
     /// Create a `AsLockWriteGuard` which is used to update the underlying tables.
     ///
     /// This function may be slow because:
-    /// 1. Another AsLockWriteGuard exists. In practice this means lock contention on
+    /// 1. Another `AsLockWriteGuard` exists. In practice this means lock contention on
     ///    `writer`.
     /// 2. A `AsLockReadGuard` still points to the standby table, meaning that this
     ///    `AsLockReadGuard` came into existence before the last `AsLockWriteGuard` was
@@ -433,15 +433,15 @@ where
     }
 }
 
-impl<'w, T> AsLockWriteGuard<'w, T> {
+impl<T> AsLockWriteGuard<'_, T> {
     /// Takes an update which will change the state of the underlying data. This
-    /// is done through the interface of UpdateTables.
+    /// is done through the interface of `UpdateTables`.
     ///
     /// Users should never use the return value to directly mutate the tables,
     /// since this will lead to them going out of sync.
     ///
     /// The update passed in must be valid for 'static because it will outlive
-    /// the AsLockWriteGuard taking the update, so we can't make any limitations on
+    /// the `AsLockWriteGuard` taking the update, so we can't make any limitations on
     /// it.
     pub fn update_tables<'a, R>(
         &'a mut self,
@@ -471,7 +471,7 @@ impl<'w, T> AsLockWriteGuard<'w, T> {
     /// convenience. Only allows return values that own their data.
     ///
     /// TODO: Consider allowing return values that have lifetimes, this should
-    /// likely be as safe as the explicit UpdateTables trait.
+    /// likely be as safe as the explicit `UpdateTables` trait.
     pub fn update_tables_closure<R>(
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
@@ -487,7 +487,7 @@ impl<'w, T> AsLockWriteGuard<'w, T> {
     }
 }
 
-impl<'w, T> Drop for AsLockWriteGuard<'w, T> {
+impl<T> Drop for AsLockWriteGuard<'_, T> {
     fn drop(&mut self) {
         // Explicitly cast mg into the InnerWriter that it guards in order for
         // split borrowing to work. Without this line the compiler thinks that
@@ -526,14 +526,14 @@ impl<'w, T> Drop for AsLockWriteGuard<'w, T> {
     }
 }
 
-impl<'w, T> std::ops::Deref for AsLockWriteGuard<'w, T> {
+impl<T> std::ops::Deref for AsLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
         self.writer.standby_ref()
     }
 }
 
-impl<'w, T> std::fmt::Debug for AsLockWriteGuard<'w, T>
+impl<T> std::fmt::Debug for AsLockWriteGuard<'_, T>
 where
     T: std::fmt::Debug,
 {
@@ -766,7 +766,7 @@ mod test {
     fn debug_str() {
         let table = AsLockHandle::<Vec<i32>>::default();
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLockHandle { num_readers: 1, num_ops_to_replay: 0, standby_table: [], active_table: [] }"
         );
 
@@ -774,7 +774,7 @@ mod test {
             let mut wg = table.write();
             wg.update_tables(PushVec { value: 2 });
             assert_eq!(
-                format!("{:?}", wg),
+                format!("{wg:?}"),
                 "AsLockWriteGuard { num_readers: 1, ops_to_replay: 1, standby_table: [2] }"
             );
         }
@@ -782,7 +782,7 @@ mod test {
         // No second AsLockWriteGuard has been created, so we have yet to replay the
         // ops on the standby_table.
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: [], active_table: [2] }"
         );
         assert_eq!(format!("{:?}", table.read()), "[2]");

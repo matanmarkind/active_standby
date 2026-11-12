@@ -44,7 +44,7 @@ where
     T: Ord + Clone,
 {
     fn apply_first(&mut self, table: &'a mut BTreeSet<T>) {
-        for k in self.other.iter() {
+        for k in &self.other {
             table.insert(k.clone());
         }
     }
@@ -63,21 +63,21 @@ where
     F: Clone + FnMut(&T) -> bool,
 {
     fn apply_first(&mut self, table: &'a mut BTreeSet<T>) {
-        table.retain(self.f.clone())
+        table.retain(self.f.clone());
     }
     fn apply_second(self, table: &mut BTreeSet<T>) {
         table.retain(self.f);
     }
 }
 
-/// Implementation of BTreeSet for use in the active_standby model.
+/// Implementation of `BTreeSet` for use in the `active_standby` model.
 /// `lockless::AsLockHandle<T>`, should function similarly to
 /// `Arc<RwLock<BTreeSet<T>>>`.
 pub mod lockless {
     use super::*;
     crate::generate_lockless_aslockhandle!(BTreeSet<T>);
 
-    impl<'w, T> AsLockWriteGuard<'w, T>
+    impl<T> AsLockWriteGuard<'_, T>
     where
         T: 'static + Ord + Clone + Send,
     {
@@ -90,7 +90,7 @@ pub mod lockless {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn remove<Q>(&mut self, value_like: Q) -> bool
@@ -112,25 +112,25 @@ pub mod lockless {
         }
 
         pub fn append(&mut self, other: BTreeSet<T>) {
-            self.guard.update_tables(Append { other })
+            self.guard.update_tables(Append { other });
         }
 
         pub fn retain<F>(&mut self, f: F)
         where
             F: 'static + Send + Clone + FnMut(&T) -> bool,
         {
-            self.guard.update_tables(Retain { f })
+            self.guard.update_tables(Retain { f });
         }
     }
 }
 
-/// Implementation of BTreeSet for use in the active_standby model.
+/// Implementation of `BTreeSet` for use in the `active_standby` model.
 /// `sync::AsLock<T>`, should function similarly to `RwLock<BTreeSet<T>>`.
 pub mod sync {
     use super::*;
     crate::generate_sync_aslock!(BTreeSet<T>);
 
-    impl<'w, T> AsLockWriteGuard<'w, T>
+    impl<T> AsLockWriteGuard<'_, T>
     where
         T: 'static + Ord + Clone + Send,
     {
@@ -143,7 +143,7 @@ pub mod sync {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn remove<Q>(&mut self, value_like: Q) -> bool
@@ -165,14 +165,14 @@ pub mod sync {
         }
 
         pub fn append(&mut self, other: BTreeSet<T>) {
-            self.guard.update_tables(Append { other })
+            self.guard.update_tables(Append { other });
         }
 
         pub fn retain<F>(&mut self, f: F)
         where
             F: 'static + Send + Clone + FnMut(&T) -> bool,
         {
-            self.guard.update_tables(Retain { f })
+            self.guard.update_tables(Retain { f });
         }
     }
 }
@@ -286,14 +286,14 @@ mod lockless_test {
         }
 
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12} }"
         );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: {12} }",
         );
-        assert_eq!(format!("{:?}", table.read()), "{12}",);
+        assert_eq!(format!("{:?}", table.read()), "{12}");
     }
 }
 
@@ -407,13 +407,13 @@ mod sync_test {
         }
 
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLock { num_ops_to_replay: 1, standby_table: {12}, active_table: {12} }",
         );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: {12} }",
         );
-        assert_eq!(format!("{:?}", table.read()), "{12}",);
+        assert_eq!(format!("{:?}", table.read()), "{12}");
     }
 }

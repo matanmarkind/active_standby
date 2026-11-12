@@ -51,11 +51,11 @@ where
     F: 'static + Clone + FnMut(&T) -> bool,
 {
     fn apply_first(&mut self, table: &'a mut HashSet<T>) {
-        table.retain(self.f.clone())
+        table.retain(self.f.clone());
     }
 
     fn apply_second(self, table: &mut HashSet<T>) {
-        table.retain(self.f)
+        table.retain(self.f);
     }
 }
 
@@ -74,29 +74,29 @@ impl<'a, T> UpdateTables<'a, HashSet<T>, std::collections::hash_set::Drain<'a, T
     }
 }
 
-/// Implementation of HashSet for use in the active_standby model.
+/// Implementation of `HashSet` for use in the `active_standby` model.
 /// `lockless::AsLockHandle<T>`, should function similarly to
 /// `Arc<RwLock<HashSet<T>>>`.
 pub mod lockless {
     use super::*;
     crate::generate_lockless_aslockhandle!(HashSet<T>);
 
-    impl<'w, 'a, T> AsLockWriteGuard<'w, T>
+    impl<'a, T> AsLockWriteGuard<'_, T>
     where
         T: 'static + Eq + Hash + Clone + Send,
     {
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit())
+                .update_tables_closure(move |table| table.shrink_to_fit());
         }
 
         pub fn reserve(&mut self, additional: usize) {
             self.guard
-                .update_tables_closure(move |table| table.reserve(additional))
+                .update_tables_closure(move |table| table.reserve(additional));
         }
 
         pub fn insert(&mut self, value: T) -> bool {
@@ -132,7 +132,7 @@ pub mod lockless {
             self.guard.update_tables(Retain {
                 f,
                 _compile_k_v: std::marker::PhantomData,
-            })
+            });
         }
 
         pub fn drain(&'a mut self) -> std::collections::hash_set::Drain<'a, T> {
@@ -141,28 +141,28 @@ pub mod lockless {
     }
 }
 
-/// Implementation of HashSet for use in the active_standby model.
+/// Implementation of `HashSet` for use in the `active_standby` model.
 /// `sync::AsLock<T>`, should function similarly to `RwLock<HashSet<T>>`.
 pub mod sync {
     use super::*;
     crate::generate_sync_aslock!(HashSet<T>);
 
-    impl<'w, 'a, T> AsLockWriteGuard<'w, T>
+    impl<'a, T> AsLockWriteGuard<'_, T>
     where
         T: 'static + Eq + Hash + Clone + Send,
     {
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit())
+                .update_tables_closure(move |table| table.shrink_to_fit());
         }
 
         pub fn reserve(&mut self, additional: usize) {
             self.guard
-                .update_tables_closure(move |table| table.reserve(additional))
+                .update_tables_closure(move |table| table.reserve(additional));
         }
 
         pub fn insert(&mut self, value: T) -> bool {
@@ -198,7 +198,7 @@ pub mod sync {
             self.guard.update_tables(Retain {
                 f,
                 _compile_k_v: std::marker::PhantomData,
-            })
+            });
         }
 
         pub fn drain(&'a mut self) -> std::collections::hash_set::Drain<'a, T> {
@@ -330,12 +330,12 @@ mod lockless_test {
         let table = lockless::AsLockHandle::<i32>::default();
         table.write().insert(12);
 
-        assert_eq!(format!("{:?}", table), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12} }",);
+        assert_eq!(format!("{table:?}"), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12} }");
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: {12} }",
         );
-        assert_eq!(format!("{:?}", table.read()), "{12}",);
+        assert_eq!(format!("{:?}", table.read()), "{12}");
     }
 }
 
@@ -464,13 +464,13 @@ mod sync_test {
         table.write().insert(12);
 
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLock { num_ops_to_replay: 1, standby_table: {12}, active_table: {12} }",
         );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: {12} }",
         );
-        assert_eq!(format!("{:?}", table.read()), "{12}",);
+        assert_eq!(format!("{:?}", table.read()), "{12}");
     }
 }

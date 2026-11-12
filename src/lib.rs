@@ -30,8 +30,8 @@
 //!    created. This is needed to allow there to always be a table that Readers can
 //!    access out without contention.
 //! 2. CPU - The writer must apply all updates twice, once to each table. Lock
-//!    contention for the writer should be less than with a plain RwLock due to
-//!    Readers using the active_table, so it's possible that write times themselves
+//!    contention for the writer should be less than with a plain `RwLock` due to
+//!    Readers using the `active_table`, so it's possible that write times themselves
 //!    will drop.
 //!
 //! ### Example
@@ -135,8 +135,8 @@
 //! ```
 //!
 //! ## Testing
-//! There are a number of tests that come with active_standby (see
-//! tests/tests_script.sh for examples):
+//! There are a number of tests that come with `active_standby` (see
+//! `tests/tests_script.sh` for examples):
 //!
 //! [unittests](https://doc.rust-lang.org/book/ch11-01-writing-tests.html)
 //!
@@ -159,8 +159,8 @@ pub mod lockless {
 
     /// Premade structs which wrap standard collection in the active standby
     /// model. This allows for the API to match `RwLock<T>` while under the hood
-    /// the active standby model works its magic. AsLockReadGuard is generic
-    /// since only writes require a special API for active_standby.
+    /// the active standby model works its magic. `AsLockReadGuard` is generic
+    /// since only writes require a special API for `active_standby`.
     pub mod collections {
         // Inline the re-export to make rustdocs more readable.
         #[doc(inline)]
@@ -190,8 +190,8 @@ pub mod lockless {
 pub mod sync {
     /// Premade structs which wrap standard collection in the active standby
     /// model. This allows for the API to match `RwLock<T>` while under the hood
-    /// the active standby model works its magic. AsLockReadGuard is generic
-    /// since only writes require a special API for active_standby.
+    /// the active standby model works its magic. `AsLockReadGuard` is generic
+    /// since only writes require a special API for `active_standby`.
     pub mod collections {
         // Inline the re-export to make rustdocs more readable.
         #[doc(inline)]

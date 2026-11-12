@@ -30,12 +30,12 @@ where
     V: Clone,
 {
     fn apply_first(&mut self, table: &'a mut BTreeMap<K, V>) {
-        for (k, v) in self.other.iter() {
+        for (k, v) in &self.other {
             table.insert(k.clone(), v.clone());
         }
     }
     fn apply_second(mut self, table: &mut BTreeMap<K, V>) {
-        table.append(&mut self.other)
+        table.append(&mut self.other);
     }
 }
 
@@ -50,7 +50,7 @@ where
     F: Clone + FnMut(&K, &mut V) -> bool,
 {
     fn apply_first(&mut self, table: &'a mut BTreeMap<K, V>) {
-        table.retain(self.f.clone())
+        table.retain(self.f.clone());
     }
 
     fn apply_second(self, table: &mut BTreeMap<K, V>) {
@@ -58,14 +58,14 @@ where
     }
 }
 
-/// Implementation of BtreeeMap for use in the active_standby model.
+/// Implementation of `BtreeeMap` for use in the `active_standby` model.
 /// `lockless::AsLockHandle<K, V>`, should function similarly to
 /// `Arc<RwLock<BTreeMap<K, V>>>`.
 pub mod lockless {
     use super::*;
     crate::generate_lockless_aslockhandle!(BTreeMap<K, V>);
 
-    impl<'w, K, V> AsLockWriteGuard<'w, K, V>
+    impl<K, V> AsLockWriteGuard<'_, K, V>
     where
         K: 'static + Ord + Clone + Send,
         V: 'static + Clone + Send,
@@ -75,7 +75,7 @@ pub mod lockless {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
@@ -97,26 +97,26 @@ pub mod lockless {
         }
 
         pub fn append(&mut self, other: BTreeMap<K, V>) {
-            self.guard.update_tables(Append { other })
+            self.guard.update_tables(Append { other });
         }
 
         pub fn retain<F>(&mut self, f: F)
         where
             F: 'static + Send + Clone + FnMut(&K, &mut V) -> bool,
         {
-            self.guard.update_tables(Retain { f })
+            self.guard.update_tables(Retain { f });
         }
     }
 }
 
-/// Implementation of BtreeeMap for use in the active_standby model.
+/// Implementation of `BtreeeMap` for use in the `active_standby` model.
 /// `sync::AsLock<K, V>`, should function similarly to `RwLock<BTreeMap<K,
 /// V>>`.
 pub mod sync {
     use super::*;
     crate::generate_sync_aslock!(BTreeMap<K, V>);
 
-    impl<'w, K, V> AsLockWriteGuard<'w, K, V>
+    impl<K, V> AsLockWriteGuard<'_, K, V>
     where
         K: 'static + Ord + Clone + Send,
         V: 'static + Clone + Send,
@@ -126,7 +126,7 @@ pub mod sync {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear())
+            self.guard.update_tables_closure(move |table| table.clear());
         }
 
         pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
@@ -148,14 +148,14 @@ pub mod sync {
         }
 
         pub fn append(&mut self, other: BTreeMap<K, V>) {
-            self.guard.update_tables(Append { other })
+            self.guard.update_tables(Append { other });
         }
 
         pub fn retain<F>(&mut self, f: F)
         where
             F: 'static + Send + Clone + FnMut(&K, &mut V) -> bool,
         {
-            self.guard.update_tables(Retain { f })
+            self.guard.update_tables(Retain { f });
         }
     }
 }
@@ -289,14 +289,14 @@ mod lockless_test {
         }
 
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12: -1} }",
         );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: {12: -1} }",
         );
-        assert_eq!(format!("{:?}", table.read()), "{12: -1}",);
+        assert_eq!(format!("{:?}", table.read()), "{12: -1}");
     }
 }
 
@@ -431,13 +431,13 @@ mod sync_test {
         }
 
         assert_eq!(
-            format!("{:?}", table),
+            format!("{table:?}"),
             "AsLock { num_ops_to_replay: 1, standby_table: {12: -1}, active_table: {12: -1} }",
         );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: {12: -1} }",
         );
-        assert_eq!(format!("{:?}", table.read()), "{12: -1}",);
+        assert_eq!(format!("{:?}", table.read()), "{12: -1}");
     }
 }
