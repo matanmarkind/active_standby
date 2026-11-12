@@ -28,6 +28,12 @@ pub struct AsLock<T> {
     /// This mutex is used to guarantee that `write` is single threaded, and so
     /// locking it must be done before any operation other that `read`.
     ops_to_replay: OpsToReplay<T>,
+
+    // Make `Send`/`Sync` only when `RwLock<T>` would be: `Send` needs
+    // `T: Send`, `Sync` needs `T: Send + Sync`. Without this, the `AtomicPtr`
+    // fields, which are `Send + Sync` for any `T`, make `AsLock` `Send + Sync`
+    // unconditionally. This also tells the drop checker that `AsLock` owns `T`.
+    _send_sync_like_rwlock: std::marker::PhantomData<std::sync::RwLock<T>>,
 }
 
 /// Guard used for updating the tables.
@@ -65,6 +71,7 @@ impl<T> AsLock<T> {
             active_table: AtomicPtr::new(Box::into_raw(Box::new(RwLock::new(t1)))),
             standby_table: AtomicPtr::new(Box::into_raw(Box::new(RwLock::new(t2)))),
             ops_to_replay: Mutex::default(),
+            _send_sync_like_rwlock: std::marker::PhantomData,
         }
     }
 

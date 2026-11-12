@@ -1,0 +1,45 @@
+//! Compile-time checks that the public types are `Send`/`Sync` only when it is
+//! sound for them to be. These mirror the std types they stand in for:
+//! - `sync::AsLock<T>` behaves like `RwLock<T>`: `Send` if `T: Send`, `Sync`
+//!   if `T: Send + Sync`.
+//! - `lockless::AsLockHandle<T>` behaves like `Arc<RwLock<T>>`, minus `Sync`:
+//!   `Send` if `T: Send + Sync`, never `Sync`.
+//!
+//! The tables are held behind `AtomicPtr`, which is `Send + Sync` for any `T`,
+//! so without explicit markers these bounds silently disappear.
+
+use active_standby::{lockless, sync};
+use static_assertions::{assert_impl_all, assert_not_impl_any};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::MutexGuard;
+
+// `Cell` is `Send` but not `Sync`, `MutexGuard` is `Sync` but not `Send`, and
+// `Rc` is neither.
+type SendNotSync = Cell<i32>;
+type SyncNotSend = MutexGuard<'static, i32>;
+type Neither = Rc<i32>;
+
+// sync::AsLock and the generated collections built on it.
+assert_impl_all!(sync::AsLock<i32>: Send, Sync);
+assert_impl_all!(sync::AsLock<SendNotSync>: Send);
+assert_not_impl_any!(sync::AsLock<SendNotSync>: Sync);
+assert_not_impl_any!(sync::AsLock<SyncNotSend>: Send, Sync);
+assert_not_impl_any!(sync::AsLock<Neither>: Send, Sync);
+
+assert_impl_all!(sync::collections::AsVec<i32>: Send, Sync);
+assert_not_impl_any!(sync::collections::AsVec<SendNotSync>: Sync);
+assert_not_impl_any!(sync::collections::AsVec<Neither>: Send, Sync);
+assert_not_impl_any!(sync::collections::AsHashMap<i32, Neither>: Send, Sync);
+
+// lockless::AsLockHandle and the generated collections built on it.
+assert_impl_all!(lockless::AsLockHandle<i32>: Send);
+assert_not_impl_any!(lockless::AsLockHandle<i32>: Sync);
+assert_not_impl_any!(lockless::AsLockHandle<SendNotSync>: Send, Sync);
+assert_not_impl_any!(lockless::AsLockHandle<SyncNotSend>: Send, Sync);
+assert_not_impl_any!(lockless::AsLockHandle<Neither>: Send, Sync);
+
+assert_impl_all!(lockless::collections::AsVecHandle<i32>: Send);
+assert_not_impl_any!(lockless::collections::AsVecHandle<i32>: Sync);
+assert_not_impl_any!(lockless::collections::AsVecHandle<SendNotSync>: Send);
+assert_not_impl_any!(lockless::collections::AsHashMapHandle<i32, Neither>: Send);

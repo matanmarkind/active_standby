@@ -122,6 +122,13 @@ pub struct AsLockHandle<T> {
 
     // Make un-sync.
     _not_sync: std::cell::UnsafeCell<fn(&T)>,
+
+    // Make `Send` only when `Arc<RwLock<T>>` would be, i.e. `T: Send + Sync`.
+    // Handles on different threads read the same table concurrently (needs
+    // `Sync`) and any of them may update it or drop it last (needs `Send`).
+    // Without this, the `AtomicPtr<T>` in each Reader, which is `Send + Sync`
+    // for any `T`, would only require `T: Send`.
+    _send_like_arc_rwlock: std::marker::PhantomData<std::sync::Arc<std::sync::RwLock<T>>>,
 }
 
 /// Interface for updating the tables. Produced by the AsLockHandle, not the
@@ -325,6 +332,7 @@ impl<T> AsLockHandle<T> {
             writer: Arc::new(Mutex::new(writer)),
             reader,
             _not_sync: std::cell::UnsafeCell::new(|_| {}),
+            _send_like_arc_rwlock: std::marker::PhantomData,
         }
     }
 
@@ -400,6 +408,7 @@ impl<T> Clone for AsLockHandle<T> {
             writer,
             reader,
             _not_sync: std::cell::UnsafeCell::new(|_| {}),
+            _send_like_arc_rwlock: std::marker::PhantomData,
         }
     }
 }
