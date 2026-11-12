@@ -40,6 +40,33 @@ jobs:
       # Lint levels are configured in Cargo.toml [lints]; -D warnings makes
       # any warning fail CI.
       - run: cargo clippy --all-targets -- -D warnings
+      # The loom build swaps in different code (src/types.rs) and compiles
+      # tests/loom.rs, neither of which the normal build sees.
+      - run: cargo clippy --all-targets -- -D warnings
+        env:
+          RUSTFLAGS: --cfg loom
+
+  fmt:
+    name: Rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  doc:
+    name: Docs
+    runs-on: ubuntu-latest
+    env:
+      # Broken intra-doc links and other rustdoc warnings fail CI.
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --no-deps
 
   loom:
     name: Loom (nightly)

@@ -271,7 +271,6 @@ impl<T> std::ops::Deref for AsLockWriteGuard<'_, T> {
 
 impl<T: fmt::Debug> fmt::Debug for AsLockWriteGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        
         f.debug_struct("AsLockWriteGuard")
             .field("num_ops_to_replay", &self.ops_to_replay.len())
             .field("standby_table", &**self)

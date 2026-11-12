@@ -90,8 +90,7 @@ pub mod lockless {
         }
 
         pub fn shrink_to_fit(&mut self) {
-            self.guard
-                .update_tables_closure(HashSet::shrink_to_fit);
+            self.guard.update_tables_closure(HashSet::shrink_to_fit);
         }
 
         pub fn reserve(&mut self, additional: usize) {
@@ -156,8 +155,7 @@ pub mod sync {
         }
 
         pub fn shrink_to_fit(&mut self) {
-            self.guard
-                .update_tables_closure(HashSet::shrink_to_fit);
+            self.guard.update_tables_closure(HashSet::shrink_to_fit);
         }
 
         pub fn reserve(&mut self, additional: usize) {

@@ -8,7 +8,7 @@
 //!   table whenever calling `.read()`.
 //!
 //! There are 2 ways to use this crate:
-//! 1. Direct interaction with `AsLock`/`AsLockHandle`. This is more flexible 
+//! 1. Direct interaction with `AsLock`/`AsLockHandle`. This is more flexible
 //!    since users can pass in any struct they want and mutate it however they
 //!    choose. All updates though, will need to be done by passing a function
 //!    instead of via mutable methods (`UpdateTables` trait).
@@ -89,7 +89,7 @@
 //! // interface akin to `RwLock<Vec<T>>`.
 //! pub fn run_collection() {
 //!     use active_standby::sync::collections::AsVec;
-//! 
+//!
 //!     let table = Arc::new(AsVec::default());
 //!     let table2 = Arc::clone(&table);
 //!

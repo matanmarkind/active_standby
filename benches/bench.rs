@@ -13,7 +13,7 @@
 ///
 /// See historical benchmark results in "`active_standby/benches/records`/".
 use active_standby::UpdateTables;
-use criterion::{criterion_group, criterion_main, BenchmarkId, Bencher, Criterion};
+use criterion::{criterion_group, criterion_main, Bencher, BenchmarkId, Criterion};
 use more_asserts::assert_gt;
 use parking_lot::RwLock;
 use std::hint::black_box;
