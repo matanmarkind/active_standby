@@ -301,16 +301,16 @@ mod test {
 
     struct PopVec {}
     impl PopVec {
-        fn apply<T>(&mut self, table: &mut Vec<T>) -> Option<T> {
+        fn apply<T>(table: &mut Vec<T>) -> Option<T> {
             table.pop()
         }
     }
     impl<'a, T> UpdateTables<'a, Vec<T>, Option<T>> for PopVec {
         fn apply_first(&mut self, table: &'a mut Vec<T>) -> Option<T> {
-            self.apply(table)
+            Self::apply(table)
         }
-        fn apply_second(mut self, table: &mut Vec<T>) {
-            self.apply(table);
+        fn apply_second(self, table: &mut Vec<T>) {
+            Self::apply(table);
         }
     }
 

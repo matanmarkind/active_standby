@@ -37,6 +37,16 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]
+# Warn, not deny, so local builds still work mid-change; CI runs clippy with
+# `-D warnings`. priority = -1 applies the group first, so the single-lint
+# settings below override it.
+pedantic = { level = "warn", priority = -1 }
+# The wildcards are load-bearing: `crate::types::*` switches between std and
+# loom by cfg, the `#[cfg(test)]` modules reach those names through
+# `use super::*`, and the collection macros expand against the caller's
+# imports. Explicit lists break the test build.
+wildcard_imports = "allow"
+
 # Nursery lints are off by default because they can false-positive, so only
 # the ones that guard Send/Sync, unsafe, or lock behavior are enabled here.
 

@@ -189,6 +189,10 @@ impl<T> Drop for Reader<T> {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "prints a summary (reader count, queued ops) instead of raw pointers and locks"
+)]
 impl<T: fmt::Debug> fmt::Debug for Reader<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Reader")
@@ -308,6 +312,10 @@ impl<T> Writer<T> {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "prints a summary (reader count, queued ops) instead of raw pointers and locks"
+)]
 impl<T> std::fmt::Debug for Writer<T>
 where
     T: std::fmt::Debug,
@@ -413,6 +421,10 @@ impl<T> Clone for AsLockHandle<T> {
     }
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "prints a summary (reader count, queued ops) instead of raw pointers and locks"
+)]
 impl<T> std::fmt::Debug for AsLockHandle<T>
 where
     T: std::fmt::Debug,
@@ -570,16 +582,16 @@ mod test {
 
     struct PopVec {}
     impl PopVec {
-        fn apply<T>(&mut self, table: &mut Vec<T>) -> Option<T> {
+        fn apply<T>(table: &mut Vec<T>) -> Option<T> {
             table.pop()
         }
     }
     impl<'a, T> UpdateTables<'a, Vec<T>, Option<T>> for PopVec {
         fn apply_first(&mut self, table: &'a mut Vec<T>) -> Option<T> {
-            self.apply(table)
+            Self::apply(table)
         }
-        fn apply_second(mut self, table: &mut Vec<T>) {
-            self.apply(table);
+        fn apply_second(self, table: &mut Vec<T>) {
+            Self::apply(table);
         }
     }
 

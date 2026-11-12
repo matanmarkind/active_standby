@@ -75,7 +75,7 @@ pub mod lockless {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear());
+            self.guard.update_tables_closure(BTreeMap::clear);
         }
 
         pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
@@ -126,7 +126,7 @@ pub mod sync {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear());
+            self.guard.update_tables_closure(BTreeMap::clear);
         }
 
         pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>

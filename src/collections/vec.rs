@@ -197,6 +197,10 @@ pub mod lockless {
         }
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "`Vec::clear` etc. as fn items would need `T: 'static`, which these impls don't require"
+    )]
     impl<T> AsLockWriteGuard<'_, T> {
         pub fn clear(&mut self) {
             self.guard.update_tables_closure(move |table| table.clear());
@@ -315,6 +319,10 @@ pub mod lockless {
         }
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "`Vec::clear` etc. as fn items would need `T: 'static`, which these impls don't require"
+    )]
     impl<T> AsLockWriteGuard<'_, T>
     where
         T: PartialEq<T>,
@@ -359,6 +367,10 @@ pub mod sync {
         }
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "`Vec::clear` etc. as fn items would need `T: 'static`, which these impls don't require"
+    )]
     impl<T> AsLockWriteGuard<'_, T> {
         pub fn clear(&mut self) {
             self.guard.update_tables_closure(move |table| table.clear());
@@ -471,6 +483,10 @@ pub mod sync {
         }
     }
 
+    #[expect(
+        clippy::redundant_closure_for_method_calls,
+        reason = "`Vec::clear` etc. as fn items would need `T: 'static`, which these impls don't require"
+    )]
     impl<T> AsLockWriteGuard<'_, T>
     where
         T: PartialEq<T>,

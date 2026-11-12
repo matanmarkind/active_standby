@@ -76,7 +76,7 @@ pub mod lockless {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear());
+            self.guard.update_tables_closure(HashMap::clear);
         }
 
         pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
@@ -104,7 +104,7 @@ pub mod lockless {
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit());
+                .update_tables_closure(HashMap::shrink_to_fit);
         }
 
         pub fn drain(&'a mut self) -> std::collections::hash_map::Drain<'a, K, V> {
@@ -140,7 +140,7 @@ pub mod sync {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear());
+            self.guard.update_tables_closure(HashMap::clear);
         }
 
         pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
@@ -168,7 +168,7 @@ pub mod sync {
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit());
+                .update_tables_closure(HashMap::shrink_to_fit);
         }
 
         pub fn drain(&'a mut self) -> std::collections::hash_map::Drain<'a, K, V> {

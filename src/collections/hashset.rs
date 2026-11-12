@@ -86,12 +86,12 @@ pub mod lockless {
         T: 'static + Eq + Hash + Clone + Send,
     {
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear());
+            self.guard.update_tables_closure(HashSet::clear);
         }
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit());
+                .update_tables_closure(HashSet::shrink_to_fit);
         }
 
         pub fn reserve(&mut self, additional: usize) {
@@ -152,12 +152,12 @@ pub mod sync {
         T: 'static + Eq + Hash + Clone + Send,
     {
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear());
+            self.guard.update_tables_closure(HashSet::clear);
         }
 
         pub fn shrink_to_fit(&mut self) {
             self.guard
-                .update_tables_closure(move |table| table.shrink_to_fit());
+                .update_tables_closure(HashSet::shrink_to_fit);
         }
 
         pub fn reserve(&mut self, additional: usize) {

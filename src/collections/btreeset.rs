@@ -90,7 +90,7 @@ pub mod lockless {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear());
+            self.guard.update_tables_closure(BTreeSet::clear);
         }
 
         pub fn remove<Q>(&mut self, value_like: Q) -> bool
@@ -143,7 +143,7 @@ pub mod sync {
         }
 
         pub fn clear(&mut self) {
-            self.guard.update_tables_closure(move |table| table.clear());
+            self.guard.update_tables_closure(BTreeSet::clear);
         }
 
         pub fn remove<Q>(&mut self, value_like: Q) -> bool

@@ -102,3 +102,22 @@ jobs:
       # test mode each bench runs once, which is enough to drive the threads
       # through TSan without spending CI time on measurement.
       - run: cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu --benches
+
+  audit:
+    name: Security audit
+    # New RustSec advisories appear without any change to this repo, so this
+    # runs on the weekly schedule (and on demand), not on every push.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Prebuilt binary, same version as the pin in Cargo.toml
+      # [package.metadata.bin], instead of compiling it on every run.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit@0.23.0
+      # Cargo.lock is gitignored, so resolve the dependency versions a user
+      # would get today and audit those.
+      - run: cargo generate-lockfile
+      - run: cargo audit
