@@ -188,7 +188,7 @@ pub mod lockless {
 
         pub fn append(&mut self, other: &mut Vec<T>) {
             self.guard.update_tables(Append {
-                value: other.drain(..).collect(),
+                value: std::mem::take(other),
             })
         }
 
@@ -350,7 +350,7 @@ pub mod sync {
 
         pub fn append(&mut self, other: &mut Vec<T>) {
             self.guard.update_tables(Append {
-                value: other.drain(..).collect(),
+                value: std::mem::take(other),
             })
         }
 

@@ -175,5 +175,3 @@ tests/tests_script.sh for examples):
 [LLVM Sanitizers](https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html)
 
 [Miri](https://github.com/rust-lang/miri)
-
-[Rudra](https://github.com/sslab-gatech/Rudra)

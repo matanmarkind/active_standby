@@ -258,7 +258,7 @@ impl<'w, T> Drop for AsLockWriteGuard<'w, T> {
 impl<'w, T> std::ops::Deref for AsLockWriteGuard<'w, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        &**self.guard
+        &self.guard
     }
 }
 
@@ -303,7 +303,7 @@ mod test {
             self.apply(table)
         }
         fn apply_second(mut self, table: &mut Vec<T>) {
-            (&mut self).apply(table);
+            self.apply(table);
         }
     }
 

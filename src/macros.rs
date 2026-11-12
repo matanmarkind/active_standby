@@ -22,7 +22,6 @@
 ///
 // TODO: Is there some way to get all of the mutable methods of Table and
 // automatically generate `UpdateTables` wrappers for them?
-
 /// Generates a lockless::AsLockHandle for the type passed in.
 #[macro_export]
 macro_rules! generate_lockless_aslockhandle {
@@ -124,7 +123,9 @@ macro_rules! generate_lockless_aslockhandle {
             }
         }
 
-        // TODO: derive Default. Not playing nice with Rudra currently...
+        // Not derived: `#[derive(Default)]` would require every type parameter
+        // to be `Default` (e.g. `T` for `Vec<T>`), while this only requires
+        // the underlying table to be.
         impl$(< $($Inner),* >)? Default for AsLockHandle$(< $($Inner),* >)?
         where
             AsLockHandleAlias$(< $($Inner),* >)?: Default,
@@ -271,7 +272,9 @@ macro_rules! generate_sync_aslock {
             }
         }
 
-        // TODO: derive Default. Not playing nice with Rudra currently...
+        // Not derived: `#[derive(Default)]` would require every type parameter
+        // to be `Default` (e.g. `T` for `Vec<T>`), while this only requires
+        // the underlying table to be.
         impl$(< $($Inner),* >)? Default for AsLock$(< $($Inner),* >)?
         where
             AsLockAlias$(< $($Inner),* >)?: Default,

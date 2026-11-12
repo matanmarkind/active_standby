@@ -39,6 +39,9 @@ struct TableAndEpoch<T> {
     epoch: AtomicUsize,
 }
 
+/// Updates applied to the standby table, waiting to be replayed on the other.
+type OpsToReplay<T> = Vec<Box<dyn FnOnce(&mut T) + Send>>;
+
 /// The shared state of all Readers. Used to synchronize between Readers and the
 /// Writer.
 type ReadersList<T> = Arc<Mutex<Slab<Arc<TableAndEpoch<T>>>>>;
@@ -72,9 +75,14 @@ struct Writer<T> {
     // The 2 tables. Writer owns the tables and so must outlive all Readers.
     // These are created on Writer construction, and while they are swapped,
     // they always point only to the 2 tables initially passed in, meaning they
-    // remain valid pointers until Writer is dropped.
-    active_table: Box<T>,
-    standby_table: Box<T>,
+    // remain valid pointers until Writer is dropped, which frees them.
+    //
+    // These are raw pointers (from `Box::into_raw`) rather than `Box<T>`
+    // because Readers hold pointers into the tables. Moving or swapping a
+    // `Box` asserts unique access to its contents, which would invalidate
+    // those pointers (undefined behavior, caught by Miri).
+    active_table: *mut T,
+    standby_table: *mut T,
 
     // Log of operations to be performed on the second table.
     //
@@ -83,7 +91,7 @@ struct Writer<T> {
     // the AsLockWriteGuard is dropped. Therefore, the next time an AsLockWriteGuard is
     // created, the standby table it points to will still need to have these
     // updates applied to it to keep the tables sychronized.
-    ops_to_replay: Vec<Box<dyn FnOnce(&mut T) + Send>>,
+    ops_to_replay: OpsToReplay<T>,
 
     // List of all readers. Used for:
     // - Creating new readers.
@@ -206,14 +214,32 @@ impl<'r, T: fmt::Debug> fmt::Debug for AsLockReadGuard<'r, T> {
     }
 }
 
+// SAFETY: The raw table pointers are the only reason Writer isn't
+// automatically `Send`. Writer owns the tables exactly like the `Box<T>`s they
+// came from, so it is `Send` under the same condition as `Box<T>`. All other
+// fields are `Send`.
+unsafe impl<T: Send> Send for Writer<T> {}
+
+impl<T> Drop for Writer<T> {
+    fn drop(&mut self) {
+        // SAFETY: Both pointers came from `Box::into_raw` in `from_identical`
+        // and are only ever swapped, so they are valid and distinct. Writer
+        // outlives all Readers, so nothing else references the tables.
+        unsafe {
+            let _active_table = Box::from_raw(self.active_table);
+            let _standby_table = Box::from_raw(self.standby_table);
+        }
+    }
+}
+
 impl<T> Writer<T> {
     /// Create a `Writer` which will be the owner of the active and standby
     /// tables. t1 & t2 must be identical; this is left to the caller to
     /// enforce.
     pub fn from_identical(t1: T, t2: T) -> Writer<T> {
         Writer {
-            active_table: Box::new(t1),
-            standby_table: Box::new(t2),
+            active_table: Box::into_raw(Box::new(t1)),
+            standby_table: Box::into_raw(Box::new(t2)),
             ops_to_replay: vec![],
             readers: Arc::new(Mutex::new(Slab::with_capacity(1024))),
             blocking_readers: std::collections::HashMap::new(),
@@ -229,7 +255,7 @@ impl<T> Writer<T> {
         let readers = Arc::clone(&self.readers);
 
         let sync_state = Arc::new(TableAndEpoch {
-            table: AtomicPtr::new(self.active_table.as_mut() as *mut T),
+            table: AtomicPtr::new(self.active_table),
             epoch: AtomicUsize::new(0),
         });
         let key_in_readers = readers.lock().insert(Arc::clone(&sync_state));
@@ -239,6 +265,13 @@ impl<T> Writer<T> {
             key_in_readers,
             readers,
         }
+    }
+
+    /// Shared access to the standby table.
+    fn standby_ref(&self) -> &T {
+        // SAFETY: The pointer is valid for the Writer's lifetime. Only the
+        // Writer mutates the tables, and it can't while this borrow is alive.
+        unsafe { &*self.standby_table }
     }
 
     /// Hangs until the standby table is free of `AsLockReadGuards` which point to it.
@@ -276,7 +309,7 @@ where
         f.debug_struct("Writer")
             .field("num_readers", &self.readers.lock().len())
             .field("ops_to_replay", &self.ops_to_replay.len())
-            .field("standby_table", &self.standby_table)
+            .field("standby_table", self.standby_ref())
             .finish()
     }
 }
@@ -326,10 +359,14 @@ impl<T> AsLockHandle<T> {
         writer.await_standby_table_free();
         std::sync::atomic::compiler_fence(Ordering::SeqCst);
 
+        // SAFETY: The pointer is valid for the Writer's lifetime, we hold the
+        // Writer lock, and no AsLockReadGuard points to the standby table.
+        let standby_table = unsafe { &mut *writer.standby_table };
+
         // Bring the standby table up to date, it should now match the active
         // table.
         for op in writer.ops_to_replay.drain(..) {
-            op(&mut writer.standby_table);
+            op(standby_table);
         }
         writer.ops_to_replay.clear();
 
@@ -381,7 +418,7 @@ where
             // No nead to `await_standby_table_free` since this is a read, so
             // doesn't interfere with other readers, and is under the write
             // lock, so protected from data races.
-            .field("standby_table", &writer.standby_table)
+            .field("standby_table", writer.standby_ref())
             .field("active_table", &*self.read())
             .finish()
     }
@@ -407,7 +444,12 @@ impl<'w, T> AsLockWriteGuard<'w, T> {
         // https://doc.rust-lang.org/nomicon/borrow-splitting.html
         let writer: &mut Writer<_> = &mut self.writer;
 
-        let res = update.apply_first(&mut writer.standby_table);
+        // SAFETY: An AsLockWriteGuard only exists once `write` has waited for
+        // all AsLockReadGuards to leave the standby table, and the tables
+        // aren't swapped again until it's dropped. It also holds the Writer
+        // lock, so this is the only reference to the standby table.
+        let standby_table = unsafe { &mut *writer.standby_table };
+        let res = update.apply_first(standby_table);
 
         writer.ops_to_replay.push(Box::new(move |table| {
             update.apply_second(table);
@@ -425,8 +467,8 @@ impl<'w, T> AsLockWriteGuard<'w, T> {
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
     ) -> R {
-        // See comments on `Table::standby_table_mut` for safety.
-        let res = update(&mut self.writer.standby_table);
+        // SAFETY: See `update_tables`.
+        let res = update(unsafe { &mut *self.writer.standby_table });
 
         self.writer.ops_to_replay.push(Box::new(move |table| {
             update(table);
@@ -452,12 +494,12 @@ impl<'w, T> Drop for AsLockWriteGuard<'w, T> {
         for (key, table_and_epoch) in writer.readers.lock().iter_mut() {
             // Swap the active table for each Reader.
             let res = table_and_epoch.table.compare_exchange(
-                writer.standby_table.as_mut() as *mut T,
-                writer.active_table.as_mut() as *mut T,
+                writer.standby_table,
+                writer.active_table,
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             );
-            assert_eq!(res, Ok(writer.standby_table.as_mut() as *mut T));
+            assert_eq!(res, Ok(writer.standby_table));
 
             // Make sure that swap occurs before recording the epoch.
             fence(Ordering::SeqCst);
@@ -478,7 +520,7 @@ impl<'w, T> Drop for AsLockWriteGuard<'w, T> {
 impl<'w, T> std::ops::Deref for AsLockWriteGuard<'w, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        &self.writer.standby_table
+        self.writer.standby_ref()
     }
 }
 
@@ -490,7 +532,7 @@ where
         f.debug_struct("AsLockWriteGuard")
             .field("num_readers", &self.writer.readers.lock().len())
             .field("ops_to_replay", &self.writer.ops_to_replay.len())
-            .field("standby_table", &self.writer.standby_table)
+            .field("standby_table", self.writer.standby_ref())
             .finish()
     }
 }
@@ -528,7 +570,7 @@ mod test {
             self.apply(table)
         }
         fn apply_second(mut self, table: &mut Vec<T>) {
-            (&mut self).apply(table);
+            self.apply(table);
         }
     }
 

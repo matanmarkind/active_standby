@@ -11,6 +11,12 @@ $*
 }
 
 
+# Tooling prerequisites. Cargo subcommands (udeps, outdated, audit) are pinned
+# in Cargo.toml under [package.metadata.bin] and run via cargo-run-bin aliases
+# in .cargo/config.toml; they're built into .bin/ on first use.
+echo_and_run cargo install --locked cargo-run-bin
+echo_and_run rustup component add --toolchain nightly rust-src miri clippy
+
 echo_and_run cargo clean
 
 echo_and_run cargo +nightly udeps --all-targets
@@ -19,7 +25,7 @@ echo_and_run cargo outdated
 echo_and_run cargo audit
 echo_and_run cargo tree --duplicate
 
-echo_and_run docker-cargo-rudra $PWD
+echo_and_run cargo +nightly clippy --all-targets
 
 echo_and_run cargo clean
 
