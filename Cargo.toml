@@ -19,6 +19,13 @@ parking_lot = "0.12.1"
 maplit = "1.0.2"
 more-asserts = "0.2.1"
 static_assertions = "1.1.0"
+# Default features pull in rayon and plotters, which we don't need: analysis
+# parallelism and HTML/plot output.
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "bench"
+harness = false
 
 [target.'cfg(loom)'.dependencies]
 loom = "0.5.2"

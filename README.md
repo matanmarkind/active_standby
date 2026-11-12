@@ -32,23 +32,23 @@ There are 2 flavors/modules:
    identical.
 
 The benchmarks show the difference. Each runs N background threads reading
-nonstop (16-core x86_64, see `benches/records/bench-2_1_0.txt`).
+nonstop (16-core x86_64, criterion means, see `benches/records/bench-3_0_0.txt`).
 
-`rguard_*`: time to take a read guard, with 1 more thread writing nonstop:
-
-| N readers | lockless | sync   | `parking_lot::RwLock` |
-|-----------|----------|--------|-----------------------|
-| 1         | 22 ns    | 134 ns | 217 ns                |
-| 6         | 18 ns    | 889 ns | 2.3 µs                |
-| 14        | 14 ns    | 2.4 µs | 7.5 µs                |
-
-`wguard_*`: time to take a write guard and apply an update (single writer):
+`rguard/*`: time to take a read guard, with 1 more thread writing nonstop:
 
 | N readers | lockless | sync   | `parking_lot::RwLock` |
 |-----------|----------|--------|-----------------------|
-| 1         | 250 ns   | 134 ns | 53 ns                 |
-| 6         | 1.1 µs   | 1.1 µs | 490 ns                |
-| 14        | 4.2 µs   | 5.2 µs | 4.9 µs                |
+| 1         | 19 ns    | 150 ns | 322 ns                |
+| 6         | 15 ns    | 696 ns | 2.4 µs                |
+| 14        | 17 ns    | 3.6 µs | 6.1 µs                |
+
+`wguard/*`: time to take a write guard and apply an update (single writer):
+
+| N readers | lockless | sync   | `parking_lot::RwLock` |
+|-----------|----------|--------|-----------------------|
+| 1         | 194 ns   | 128 ns | 25 ns                 |
+| 6         | 1.5 µs   | 928 ns | 604 ns                |
+| 14        | 3.7 µs   | 5.0 µs | 6.0 µs                |
 
 Lockless reads stay flat as readers are added, and sync reads stay ahead of a
 plain `RwLock` since they never wait on the writer. The price is paid by the
@@ -168,7 +168,7 @@ tests/tests_script.sh for examples):
 
 [unittests](https://doc.rust-lang.org/book/ch11-01-writing-tests.html)
 
-[benchmarks](https://doc.rust-lang.org/unstable-book/library-features/test.html)
+[benchmarks](https://crates.io/crates/criterion)
 
 [loom](https://crates.io/crates/loom)
 

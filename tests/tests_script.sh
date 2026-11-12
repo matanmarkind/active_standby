@@ -37,7 +37,7 @@ echo_and_run RUSTFLAGS=\"--cfg loom\" cargo +nightly test --test loom \
 # tsan requires all libraries to be built with instrumentation, including std,
 # not just the local crate.
 echo_and_run RUSTFLAGS=\"-Zsanitizer=thread -g\" cargo +nightly bench \
-    benchmarks -Z build-std --quiet --target x86_64-unknown-linux-gnu
+    -Z build-std --quiet --target x86_64-unknown-linux-gnu
 
 echo_and_run RUSTFLAGS=-Zsanitizer=thread RUSTDOCFLAGS=-Zsanitizer=thread \
     cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
@@ -49,4 +49,4 @@ echo_and_run RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address \
 echo_and_run cargo clean
 echo_and_run cargo +nightly miri test --quiet
 
-echo_and_run cargo +nightly bench --quiet
+echo_and_run cargo bench --quiet
