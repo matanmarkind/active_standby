@@ -32,10 +32,31 @@ loom = "0.7.3"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
+# Each unsafe op inside an `unsafe fn` still needs its own `unsafe {}` block
+# (and so its own SAFETY comment). Default in edition 2024; opt in on 2021.
+unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]
-# Rudra's Send/Sync variance check, upstreamed into clippy's nursery group.
+# Nursery lints are off by default because they can false-positive, so only
+# the ones that guard Send/Sync, unsafe, or lock behavior are enabled here.
+
+# Rudra's Send/Sync variance check: a manual `unsafe impl Send` on a type with
+# non-Send fields.
 non_send_fields_in_send_ty = "deny"
+# Lock guard created in a `match`/`if let` scrutinee lives for the whole
+# block, which can deadlock or block writers longer than intended.
+significant_drop_in_scrutinee = "deny"
+# `as_ptr() as *mut T` writes through a pointer derived from a shared borrow.
+as_ptr_cast_mut = "deny"
+# Transmutes between types whose layout isn't guaranteed.
+transmute_undefined_repr = "deny"
+# Side effects inside `debug_assert!` vanish in release builds, so tests
+# (debug) and loom (--release) would exercise different code.
+debug_assert_with_mut_call = "deny"
+
+# From the restriction group: every `unsafe {}` block needs a `// SAFETY:`
+# comment.
+undocumented_unsafe_blocks = "deny"
 
 # Dev tooling used by tests/tests_script.sh, managed by cargo-run-bin
 # (`cargo install cargo-run-bin`). Built on demand into .bin/.
