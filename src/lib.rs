@@ -28,7 +28,7 @@
 //! The cost of minimizing contention is:
 //! 1. Memory - Internally there are 2 copies of the underlying type the user
 //!    created. This is needed to allow there to always be a table that Readers can
-//!    access out without contention.
+//!    access without contention.
 //! 2. CPU - The writer must apply all updates twice, once to each table. Lock
 //!    contention for the writer should be less than with a plain `RwLock` due to
 //!    Readers using the `active_table`, so it's possible that write times themselves
