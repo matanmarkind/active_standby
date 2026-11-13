@@ -1,5 +1,4 @@
 use crate::types::*;
-use std::cell::UnsafeCell;
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
@@ -54,7 +53,9 @@ struct Table<T> {
     /// `AsLockReadGuard` decrements that same shard on drop. The writer waits
     /// until every shard of the standby table is 0 before mutating `data`.
     readers: Box<[CachePadded<AtomicUsize>]>,
-    data: UnsafeCell<T>,
+    /// Tracked so that loom can check that readers and the writer never use
+    /// it at once (see `TrackedCell`).
+    data: TrackedCell<T>,
 }
 
 impl<T> Table<T> {
@@ -71,7 +72,7 @@ impl<T> Table<T> {
             readers: (0..num_shards)
                 .map(|_| CachePadded(AtomicUsize::new(0)))
                 .collect(),
-            data: UnsafeCell::new(data),
+            data: TrackedCell::new(data),
         }
     }
 }
@@ -122,7 +123,7 @@ pub struct AsLock<T> {
 /// an `.await` (or for a long time in general) blocks the writer from taking
 /// the next write guard.
 pub struct AsLockReadGuard<'r, T> {
-    data: &'r T,
+    data: TrackedRef<'r, T>,
     // The exact shard incremented in `read`, so the decrement is correct no
     // matter which thread drops the guard.
     counter: &'r AtomicUsize,
@@ -137,7 +138,7 @@ pub struct AsLockWriteGuard<'w, T> {
     // The standby table's data. `write` waited for all readers to leave the
     // standby table, and no new reader can start using it until the swap in
     // `drop`, so this is the only reference to it.
-    data: &'w mut T,
+    data: TrackedMut<'w, T>,
 
     // Hold onto updates for replay when the next AsLockWriteGuard is created. This
     // Mutex also prevents any other thread from utilizing the `AsLock`, other
@@ -227,15 +228,18 @@ impl<T> AsLock<T> {
             // increment came before the swap, which came before the writer
             // checked the counters, so the writer will wait for this guard. If
             // our reload sees a different table, a swap happened and we back
-            // out without touching the data.
+            // out without touching the data. Loom doesn't model this ordering
+            // for accesses, so under loom a fence stands in for it (see
+            // `loom_seq_cst_fence`).
             counter.fetch_add(1, Ordering::SeqCst);
+            loom_seq_cst_fence();
             if self.active_table.0.load(Ordering::SeqCst) == table_ptr {
                 return AsLockReadGuard {
                     // SAFETY: The writer only mutates the standby table, after
                     // waiting for its counters to reach 0. This table is
                     // active, and our increment keeps the writer from mutating
                     // it until the guard (which decrements it) is dropped.
-                    data: unsafe { &*table.data.get() },
+                    data: unsafe { table.data.read() },
                     counter,
                 };
             }
@@ -269,7 +273,9 @@ impl<T> AsLock<T> {
         // Wait for `AsLockReadGuard`s which exist from before the last swap.
         // Each shard only needs to be seen at 0 once: any reader incrementing
         // it after that will see the swap when it reloads `active_table` and
-        // back out without touching the data (see `read`).
+        // back out without touching the data (see `read`). The fence is the
+        // writer's half of the loom stand-in described there.
+        loom_seq_cst_fence();
         for shard in &*standby.readers {
             while shard.0.load(Ordering::SeqCst) != 0 {
                 spin_loop();
@@ -279,11 +285,11 @@ impl<T> AsLock<T> {
         // SAFETY: All readers have left the standby table, and none will use
         // it until the next swap (see above). `ops_to_replay` guarantees this
         // is the only writer, so this is the only reference to the data.
-        let data = unsafe { &mut *standby.data.get() };
+        let mut data = unsafe { standby.data.write() };
 
         // Replay all ops on the standby table.
         for op in ops_to_replay.drain(..) {
-            op(data);
+            op(&mut data);
         }
 
         AsLockWriteGuard {
@@ -346,6 +352,8 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
     /// Notify the writer that this reader is done with the table. Release so
     /// that our reads of the data happen before the writer's next mutation.
     fn drop(&mut self) {
+        // The writer may mutate the data as soon as the counter is released.
+        self.data.end();
         self.counter.fetch_sub(1, Ordering::Release);
     }
 }
@@ -353,13 +361,13 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
 impl<T> std::ops::Deref for AsLockReadGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        self.data
+        &self.data
     }
 }
 
 impl<T: fmt::Debug> fmt::Debug for AsLockReadGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.data.fmt(f)
+        (**self).fmt(f)
     }
 }
 
@@ -377,7 +385,7 @@ impl<T> AsLockWriteGuard<'_, T> {
         &'a mut self,
         mut update: impl UpdateTables<'a, T, R> + 'static + Sized + Send,
     ) -> R {
-        let res = update.apply_first(self.data);
+        let res = update.apply_first(&mut self.data);
 
         self.ops_to_replay.push(Box::new(move |table| {
             update.apply_second(table);
@@ -395,7 +403,7 @@ impl<T> AsLockWriteGuard<'_, T> {
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
     ) -> R {
-        let res = update(self.data);
+        let res = update(&mut self.data);
 
         self.ops_to_replay.push(Box::new(move |table| {
             update(table);
@@ -407,6 +415,9 @@ impl<T> AsLockWriteGuard<'_, T> {
 
 impl<T> Drop for AsLockWriteGuard<'_, T> {
     fn drop(&mut self) {
+        // Readers may use the data as soon as the tables are swapped.
+        self.data.end();
+
         let active_table = self.active_table.load(Ordering::SeqCst);
         let standby_table = self.standby_table.load(Ordering::SeqCst);
         assert_ne!(active_table, standby_table);
@@ -439,7 +450,7 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
 impl<T> std::ops::Deref for AsLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        self.data
+        &self.data
     }
 }
 
@@ -665,6 +676,23 @@ mod test {
         assert_eq!(
             std::mem::size_of::<CachePadded<AtomicUsize>>(),
             std::mem::align_of::<CachePadded<AtomicUsize>>()
+        );
+    }
+
+    #[test]
+    fn access_tracking_is_free_outside_loom() {
+        // Loom's access tracking must not cost the real guards anything.
+        assert_eq!(
+            std::mem::size_of::<TrackedCell<u64>>(),
+            std::mem::size_of::<u64>()
+        );
+        assert_eq!(
+            std::mem::size_of::<TrackedRef<'_, u64>>(),
+            std::mem::size_of::<&u64>()
+        );
+        assert_eq!(
+            std::mem::size_of::<TrackedMut<'_, u64>>(),
+            std::mem::size_of::<&mut u64>()
         );
     }
 

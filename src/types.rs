@@ -43,6 +43,164 @@ impl<T> Mutex<T> {
     }
 }
 
+// Loom only sees memory accesses made through its own types, but the tables'
+// data is in a std `UnsafeCell`, guarded by the primitives' own counters. On its
+// own, loom can't tell if a reader and the writer use the same table at once,
+// which is exactly the race the counters exist to prevent. `TrackedCell` makes
+// the accesses visible: the data can only be reached through `read` or
+// `write`, which return a handle that loom tracks from creation until `end`.
+// Loom fails the model if a read and a write of the same cell aren't ordered
+// by happens-before.
+//
+// The data itself stays in a std `UnsafeCell`, and the handles hold a plain
+// `&T` or `&mut T`, so the code that reads and writes it is the same under
+// loom as outside it. Loom only gets a `()` cell next to the data, which marks
+// when each access starts and ends. Outside loom that cell is absent, and a
+// handle is just the reference.
+
+/// Data that readers and the writer share, synchronized by the caller.
+pub(crate) struct TrackedCell<T> {
+    data: std::cell::UnsafeCell<T>,
+    #[cfg(loom)]
+    access: loom::cell::UnsafeCell<()>,
+}
+
+/// Shared access to a `TrackedCell`'s data, from `TrackedCell::read` to `end`.
+pub(crate) struct TrackedRef<'a, T> {
+    data: &'a T,
+    #[cfg(loom)]
+    access: Option<loom::cell::ConstPtr<()>>,
+}
+
+/// Exclusive access to a `TrackedCell`'s data, from `TrackedCell::write` to
+/// `end`.
+pub(crate) struct TrackedMut<'a, T> {
+    data: &'a mut T,
+    #[cfg(loom)]
+    access: Option<loom::cell::MutPtr<()>>,
+}
+
+impl<T> TrackedCell<T> {
+    pub(crate) fn new(data: T) -> TrackedCell<T> {
+        TrackedCell {
+            data: std::cell::UnsafeCell::new(data),
+            #[cfg(loom)]
+            access: loom::cell::UnsafeCell::new(()),
+        }
+    }
+
+    // `track_caller` here and in `write` so that loom reports the caller's
+    // location, not this one.
+
+    /// # Safety
+    ///
+    /// No `TrackedMut` of this cell may be in use until the returned handle's
+    /// `end`.
+    #[track_caller]
+    pub(crate) unsafe fn read(&self) -> TrackedRef<'_, T> {
+        TrackedRef {
+            // SAFETY: The caller guarantees no writes overlap this read.
+            data: unsafe { &*self.data.get() },
+            #[cfg(loom)]
+            access: Some(self.access.get()),
+        }
+    }
+
+    /// # Safety
+    ///
+    /// No other handle of this cell may be in use until the returned handle's
+    /// `end`.
+    #[track_caller]
+    pub(crate) unsafe fn write(&self) -> TrackedMut<'_, T> {
+        TrackedMut {
+            // SAFETY: The caller guarantees this is the only access.
+            data: unsafe { &mut *self.data.get() },
+            #[cfg(loom)]
+            access: Some(self.access.get_mut()),
+        }
+    }
+}
+
+// Loom also records an access when a read or write ends, so `end` must come
+// before the data is handed to the other side (the reader counter is released,
+// or the tables are swapped), not when the guard's fields are dropped after.
+#[cfg_attr(
+    not(loom),
+    expect(clippy::unused_self, reason = "only used under loom")
+)]
+impl<T> TrackedRef<'_, T> {
+    pub(crate) fn end(&mut self) {
+        #[cfg(loom)]
+        {
+            self.access = None;
+        }
+    }
+}
+
+#[cfg_attr(
+    not(loom),
+    expect(clippy::unused_self, reason = "only used under loom")
+)]
+impl<T> TrackedMut<'_, T> {
+    pub(crate) fn end(&mut self) {
+        #[cfg(loom)]
+        {
+            self.access = None;
+        }
+    }
+}
+
+impl<T> std::ops::Deref for TrackedRef<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.data
+    }
+}
+
+impl<T> std::ops::Deref for TrackedMut<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.data
+    }
+}
+
+impl<T> std::ops::DerefMut for TrackedMut<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.data
+    }
+}
+
+#[cfg(loom)]
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "the only non-Send part is a raw pointer that is never dereferenced"
+)]
+// SAFETY: Outside loom, `TrackedRef` is just a `&T`, which is `Send` when
+// `T: Sync`. Under loom it also holds a `ConstPtr`, which is only `!Send`
+// because it wraps a raw pointer. That pointer is never dereferenced (it
+// points to `()`); it's only held as loom's marker for the access. Ending the
+// access on another thread is fine, loom records it on that thread. This
+// keeps `sync::AsLockReadGuard` `Send` under loom.
+unsafe impl<T: Sync> Send for TrackedRef<'_, T> {}
+#[cfg(loom)]
+// SAFETY: As for `Send`: like `&T`, and the pointer is never dereferenced.
+unsafe impl<T: Sync> Sync for TrackedRef<'_, T> {}
+
+/// A `fence(SeqCst)` under loom, nothing otherwise.
+///
+/// `sync::AsLock`'s reader/writer handshake relies on its `SeqCst` accesses
+/// forming one total order (see `sync::AsLock::read`). Loom models `SeqCst`
+/// accesses as `AcqRel` (see its README), under which each side can miss the
+/// other's write, so it reports races that can't happen. It does model `SeqCst`
+/// fences, so the handshake places one between each side's write and its read:
+/// a stand-in loom can check for the ordering the real code gets from its
+/// accesses.
+#[inline]
+pub(crate) fn loom_seq_cst_fence() {
+    #[cfg(loom)]
+    fence(Ordering::SeqCst);
+}
+
 // Each thread that reads a `sync::AsLock` gets a small index, which picks its
 // reader counter (shard): `thread_index & (num_shards - 1)`. The goal is to
 // give concurrent readers different counters, so they don't contend.
