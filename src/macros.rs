@@ -239,6 +239,16 @@ macro_rules! generate_sync_aslock {
                 }
             }
 
+            pub fn from_identical_with_shards(
+                t1: $Table $(< $($Inner),* >)?,
+                t2: $Table $(< $($Inner),* >)?,
+                num_shards: usize,
+            ) -> AsLock$(<$($Inner),*>)? {
+                AsLock {
+                    inner: AsLockAlias::from_identical_with_shards(t1, t2, num_shards)
+                }
+            }
+
             pub fn write(&self) -> AsLockWriteGuard<'_, $($($Inner),*)?> {
                 AsLockWriteGuard {
                     guard: self.inner.write()
@@ -253,6 +263,15 @@ macro_rules! generate_sync_aslock {
             pub fn new(t: $Table $(< $($Inner),* >)?) -> AsLock$(<$($Inner),*>)? {
                 AsLock {
                     inner: AsLockAlias::new(t)
+                }
+            }
+
+            pub fn with_shards(
+                t: $Table $(< $($Inner),* >)?,
+                num_shards: usize,
+            ) -> AsLock$(<$($Inner),*>)? {
+                AsLock {
+                    inner: AsLockAlias::with_shards(t, num_shards)
                 }
             }
         }

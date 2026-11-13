@@ -173,14 +173,13 @@ mod loom_tests {
     // LOOM_MAX_PREEMPTIONS is set, to allow deeper runs locally.
     const SYNC_MULTI_THREAD_PREEMPTION_BOUND: usize = 5;
 
-    #[test]
-    fn sync_multi_thread() {
+    fn sync_multi_thread(num_shards: usize) {
         let mut builder = loom::model::Builder::new();
         builder
             .preemption_bound
             .get_or_insert(SYNC_MULTI_THREAD_PREEMPTION_BOUND);
-        builder.check(|| {
-            let table = Arc::new(AsLock::<i32>::new(1));
+        builder.check(move || {
+            let table = Arc::new(AsLock::<i32>::with_shards(1, num_shards));
             {
                 let mut wg = table.write();
                 wg.update_tables(AddOne {});
@@ -211,5 +210,15 @@ mod loom_tests {
 
             assert_eq!(*table.read(), 0);
         });
+    }
+
+    #[test]
+    fn sync_multi_thread_one_shard() {
+        sync_multi_thread(1);
+    }
+
+    #[test]
+    fn sync_multi_thread_two_shards() {
+        sync_multi_thread(2);
     }
 }

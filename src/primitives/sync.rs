@@ -82,9 +82,9 @@ impl<T> Table<T> {
 ///
 /// Readers announce themselves on one of several cache padded counters
 /// (shards), picked per thread, instead of on a single shared lock word. This
-/// lets reads scale with the number of cores. There is one shard per core;
-/// threads that share a shard still work correctly, they just contend with each
-/// other.
+/// lets reads scale with the number of cores. By default there is one shard per
+/// core (see `with_shards` to choose); threads that share a shard still work
+/// correctly, they just contend with each other.
 pub struct AsLock<T> {
     // The underlying tables. These tables will be utilized directly both for
     // writing and reading. Each table's reader counters guarantee that this is
@@ -167,7 +167,19 @@ impl<T> AsLock<T> {
     ///
     /// Uses one reader shard per core.
     pub fn from_identical(t1: T, t2: T) -> AsLock<T> {
-        let num_shards = normalize_num_shards(default_num_shards());
+        Self::from_identical_with_shards(t1, t2, default_num_shards())
+    }
+
+    /// Like `from_identical`, but with `num_shards` reader shards per table
+    /// (clamped to `[1, 1024]` and rounded up to a power of two).
+    ///
+    /// More shards means less contention between concurrent readers, at the
+    /// cost of memory (one cache line per shard per table) and a slower
+    /// `write`, which checks every shard. The default, one shard per core,
+    /// suits most uses; fewer shards may make sense when creating many small
+    /// locks.
+    pub fn from_identical_with_shards(t1: T, t2: T, num_shards: usize) -> AsLock<T> {
+        let num_shards = normalize_num_shards(num_shards);
         AsLock {
             active_table: CachePadded(AtomicPtr::new(Box::into_raw(Box::new(Table::new(
                 t1, num_shards,
@@ -176,6 +188,15 @@ impl<T> AsLock<T> {
             ops_to_replay: Mutex::default(),
             _send_sync_like_rwlock: PhantomData,
         }
+    }
+
+    /// The number of reader shards per table.
+    pub fn num_shards(&self) -> usize {
+        // SAFETY: Tables are valid for the life of `AsLock` (see `read`). Only
+        // the `readers` slice is accessed, which is never mutated.
+        unsafe { &*self.active_table.0.load(Ordering::Relaxed) }
+            .readers
+            .len()
     }
 
     /// Obtain a read guard to the active table. This never blocks on a writer.
@@ -292,6 +313,12 @@ where
     /// Create an `AsLock` with one reader shard per core.
     pub fn new(t: T) -> AsLock<T> {
         Self::from_identical(t.clone(), t)
+    }
+
+    /// Like `new`, but with `num_shards` reader shards per table. See
+    /// `from_identical_with_shards`.
+    pub fn with_shards(t: T, num_shards: usize) -> AsLock<T> {
+        Self::from_identical_with_shards(t.clone(), t, num_shards)
     }
 }
 
@@ -617,6 +644,21 @@ mod test {
     }
 
     #[test]
+    fn num_shards() {
+        assert_eq!(normalize_num_shards(0), 1);
+        assert_eq!(normalize_num_shards(1), 1);
+        assert_eq!(normalize_num_shards(3), 4);
+        assert_eq!(normalize_num_shards(16), 16);
+        assert_eq!(normalize_num_shards(MAX_NUM_SHARDS + 1), MAX_NUM_SHARDS);
+        assert_eq!(normalize_num_shards(usize::MAX), MAX_NUM_SHARDS);
+
+        assert_eq!(AsLock::with_shards(0, 5).num_shards(), 8);
+        let default_shards = AsLock::new(0).num_shards();
+        assert!(default_shards.is_power_of_two());
+        assert!(default_shards >= default_num_shards());
+    }
+
+    #[test]
     fn cache_padded() {
         // Each shard must sit on its own cache line.
         assert!(std::mem::align_of::<CachePadded<AtomicUsize>>() >= 64);
@@ -624,6 +666,35 @@ mod test {
             std::mem::size_of::<CachePadded<AtomicUsize>>(),
             std::mem::align_of::<CachePadded<AtomicUsize>>()
         );
+    }
+
+    // Every thread shares one shard: correct, just contended.
+    #[test]
+    fn single_shard_multi_thread() {
+        let aslock = Arc::new(AsLock::<Vec<usize>>::with_shards(vec![], 1));
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let aslock = Arc::clone(&aslock);
+                thread::spawn(move || {
+                    // Updates only ever push increasing values, so any table a
+                    // reader sees must be a prefix of 0, 1, 2, ...
+                    loop {
+                        let rg = aslock.read();
+                        assert!(rg.iter().copied().eq(0..rg.len()));
+                        if rg.len() == 100 {
+                            break;
+                        }
+                    }
+                })
+            })
+            .collect();
+
+        for i in 0..100 {
+            aslock.write().update_tables(PushVec { value: i });
+        }
+        for reader in readers {
+            assert!(reader.join().is_ok());
+        }
     }
 
     #[test]
