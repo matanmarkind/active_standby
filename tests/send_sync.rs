@@ -43,3 +43,12 @@ assert_impl_all!(lockless::collections::AsVecHandle<i32>: Send);
 assert_not_impl_any!(lockless::collections::AsVecHandle<i32>: Sync);
 assert_not_impl_any!(lockless::collections::AsVecHandle<SendNotSync>: Send);
 assert_not_impl_any!(lockless::collections::AsHashMapHandle<i32, Neither>: Send);
+
+// sync::AsLockReadGuard behaves like `&T` (as does lockless::AsLockReadGuard):
+// `Send` and `Sync` if `T: Sync`. Dropping it on another thread is fine since it
+// decrements the exact counter it incremented.
+assert_impl_all!(sync::AsLockReadGuard<'static, i32>: Send, Sync);
+assert_impl_all!(sync::AsLockReadGuard<'static, SyncNotSend>: Send, Sync);
+assert_not_impl_any!(sync::AsLockReadGuard<'static, SendNotSync>: Send, Sync);
+assert_not_impl_any!(sync::AsLockReadGuard<'static, Neither>: Send, Sync);
+assert_impl_all!(lockless::AsLockReadGuard<'static, i32>: Send, Sync);

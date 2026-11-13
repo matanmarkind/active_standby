@@ -1,23 +1,103 @@
 use crate::types::*;
+use std::cell::UnsafeCell;
 use std::fmt;
-use std::mem::ManuallyDrop;
+use std::marker::PhantomData;
+use std::num::NonZeroUsize;
+use std::sync::OnceLock;
 
 // When `update_tables` is called, the `standby_table` is updated immediately.
 // We then store the update ops to be replayed on the other table.
 type OpsToReplay<T> = Mutex<Vec<Box<dyn FnOnce(&mut T) + Send>>>;
 type OpsToReplayGuard<'w, T> = MutexGuard<'w, Vec<Box<dyn FnOnce(&mut T) + Send>>>;
 
+/// Number of reader shards used when `available_parallelism` can't tell how
+/// many cores there are.
+const FALLBACK_NUM_SHARDS: usize = 8;
+
+/// Upper bound on the number of reader shards per table, to bound the memory
+/// used by a single lock. More shards than thread indices could never be
+/// used. Must be a power of two.
+const MAX_NUM_SHARDS: usize = NUM_THREAD_INDICES;
+const _: () = assert!(MAX_NUM_SHARDS.is_power_of_two());
+
+/// Pads and aligns a value to the size of a cache line, so that two values
+/// never share one. Without this, reader counters for different shards would
+/// sit next to each other in memory, and threads updating "their own" counter
+/// would still contend on the shared cache line (false sharing).
+///
+/// 128 bytes on `x86_64` (the spatial prefetcher pulls in pairs of 64 byte
+/// lines), aarch64 (Apple silicon has 128 byte lines) and powerpc64; 64 bytes
+/// elsewhere. These match `crossbeam_utils::CachePadded`.
+#[cfg_attr(
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "powerpc64"
+    ),
+    repr(align(128))
+)]
+#[cfg_attr(
+    not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "powerpc64"
+    )),
+    repr(align(64))
+)]
+struct CachePadded<T>(T);
+
+/// One of the two tables, along with a count of the readers using it.
+struct Table<T> {
+    /// Number of readers that have announced they are using this table, split
+    /// over shards so concurrent readers on different threads don't contend on
+    /// one cache line. A reader increments the shard for its thread, and its
+    /// `AsLockReadGuard` decrements that same shard on drop. The writer waits
+    /// until every shard of the standby table is 0 before mutating `data`.
+    readers: Box<[CachePadded<AtomicUsize>]>,
+    data: UnsafeCell<T>,
+}
+
+impl<T> Table<T> {
+    /// `num_shards` must already be normalized (see `normalize_num_shards`).
+    fn new(data: T, num_shards: usize) -> Table<T> {
+        // `read` picks a shard with `thread_index & (num_shards - 1)`, which
+        // needs at least 1 shard, and only reaches every shard if the count is a
+        // power of two. Cheap, since this only runs on construction.
+        assert!(
+            num_shards.is_power_of_two() && num_shards <= MAX_NUM_SHARDS,
+            "invalid num_shards: {num_shards}"
+        );
+        Table {
+            readers: (0..num_shards)
+                .map(|_| CachePadded(AtomicUsize::new(0)))
+                .collect(),
+            data: UnsafeCell::new(data),
+        }
+    }
+}
+
 /// Struct for holding tables that can be interacted with like an `RwLock`,
 /// including being shared across threads/tasks via Arc (as opposed to the
 /// lockless version which requires independent copies per thread/task).
+///
+/// Readers announce themselves on one of several cache padded counters
+/// (shards), picked per thread, instead of on a single shared lock word. This
+/// lets reads scale with the number of cores. There is one shard per core;
+/// threads that share a shard still work correctly, they just contend with each
+/// other.
 pub struct AsLock<T> {
     // The underlying tables. These tables will be utilized directly both for
-    // writing and reading. The RwLock guarantees that this will be safe; in
-    // practice blocking writes when there are pre-existing read guards. The use
-    // of AtomicPtr allows this struct to be `Sync`, so that when a `AsLockWriteGuard`
-    // is dropped, the tables can be swapped without ever blocking reads.
-    active_table: AtomicPtr<RwLock<T>>,
-    standby_table: AtomicPtr<RwLock<T>>,
+    // writing and reading. Each table's reader counters guarantee that this is
+    // safe; in practice blocking writes when there are pre-existing read
+    // guards. The use of AtomicPtr allows this struct to be `Sync`, so that
+    // when a `AsLockWriteGuard` is dropped, the tables can be swapped without
+    // ever blocking reads.
+    //
+    // `active_table` is loaded by every read, so it gets a cache line to itself.
+    // Otherwise the writer's updates to the fields next to it (e.g. locking
+    // `ops_to_replay` on every write) would invalidate the line under readers.
+    active_table: CachePadded<AtomicPtr<Table<T>>>,
+    standby_table: AtomicPtr<Table<T>>,
 
     /// Log of operations to be performed on the second table. This gets played
     /// on the standby table when creating an `AsLockWriteGuard`, as opposed to when
@@ -33,24 +113,31 @@ pub struct AsLock<T> {
     // `T: Send`, `Sync` needs `T: Send + Sync`. Without this, the `AtomicPtr`
     // fields, which are `Send + Sync` for any `T`, make `AsLock` `Send + Sync`
     // unconditionally. This also tells the drop checker that `AsLock` owns `T`.
-    _send_sync_like_rwlock: std::marker::PhantomData<std::sync::RwLock<T>>,
+    _send_sync_like_rwlock: PhantomData<std::sync::RwLock<T>>,
+}
+
+/// Guard used for reading the active table. Like the lockless read guard, this
+/// is `Send` and `Sync` when `T: Sync`, so it may be dropped on a different
+/// thread than the one that created it. Note that holding a read guard across
+/// an `.await` (or for a long time in general) blocks the writer from taking
+/// the next write guard.
+pub struct AsLockReadGuard<'r, T> {
+    data: &'r T,
+    // The exact shard incremented in `read`, so the decrement is correct no
+    // matter which thread drops the guard.
+    counter: &'r AtomicUsize,
 }
 
 /// Guard used for updating the tables.
 pub struct AsLockWriteGuard<'w, T> {
     // Pointers to the tables. Used to swap them on drop.
-    active_table: &'w AtomicPtr<RwLock<T>>,
-    standby_table: &'w AtomicPtr<RwLock<T>>,
+    active_table: &'w AtomicPtr<Table<T>>,
+    standby_table: &'w AtomicPtr<Table<T>>,
 
-    // Guard used to mutably access `standby_table` without constantly having to
-    // load the atomic pointer and write lock the table. This is wrapped inside
-    // of `ManuallyDrop` to guarantee that the table is unlocked before swapping
-    // the active and standby tables. This is needed to gurantee that reads are
-    // never blocked.
-    //
-    // This introduces the risk of a deadlock though if we forget to release
-    // `guard`.
-    guard: ManuallyDrop<RwLockWriteGuard<'w, T>>,
+    // The standby table's data. `write` waited for all readers to leave the
+    // standby table, and no new reader can start using it until the swap in
+    // `drop`, so this is the only reference to it.
+    data: &'w mut T,
 
     // Hold onto updates for replay when the next AsLockWriteGuard is created. This
     // Mutex also prevents any other thread from utilizing the `AsLock`, other
@@ -58,47 +145,84 @@ pub struct AsLockWriteGuard<'w, T> {
     ops_to_replay: OpsToReplayGuard<'w, T>,
 }
 
-// Define AsLockReadGuard locally so that the type names are consistent; across
-// lockless & sync, as well as internally (AsLockWriteGuard & RwLockAsLockReadGuard
-// seem unwieldy).
-pub type AsLockReadGuard<'r, T> = RwLockReadGuard<'r, T>;
+/// Default number of shards: the number of cores, or `FALLBACK_NUM_SHARDS` if
+/// that is unknown. Cached since `available_parallelism` can be slow (on Linux
+/// it reads cgroup files) and locks may be created often.
+fn default_num_shards() -> usize {
+    static NUM_SHARDS: OnceLock<usize> = OnceLock::new();
+    *NUM_SHARDS.get_or_init(|| {
+        std::thread::available_parallelism().map_or(FALLBACK_NUM_SHARDS, NonZeroUsize::get)
+    })
+}
+
+/// Clamp to `[1, MAX_NUM_SHARDS]` and round up to a power of two, so a shard
+/// can be picked with a mask instead of a division.
+fn normalize_num_shards(num_shards: usize) -> usize {
+    num_shards.clamp(1, MAX_NUM_SHARDS).next_power_of_two()
+}
 
 impl<T> AsLock<T> {
     /// Create an `AsLock`. t1 & t2 must be identical; this is left to the
     /// caller to enforce.
+    ///
+    /// Uses one reader shard per core.
     pub fn from_identical(t1: T, t2: T) -> AsLock<T> {
+        let num_shards = normalize_num_shards(default_num_shards());
         AsLock {
-            active_table: AtomicPtr::new(Box::into_raw(Box::new(RwLock::new(t1)))),
-            standby_table: AtomicPtr::new(Box::into_raw(Box::new(RwLock::new(t2)))),
+            active_table: CachePadded(AtomicPtr::new(Box::into_raw(Box::new(Table::new(
+                t1, num_shards,
+            ))))),
+            standby_table: AtomicPtr::new(Box::into_raw(Box::new(Table::new(t2, num_shards)))),
             ops_to_replay: Mutex::default(),
-            _send_sync_like_rwlock: std::marker::PhantomData,
+            _send_sync_like_rwlock: PhantomData,
         }
     }
 
     /// Obtain a read guard to the active table. This never blocks on a writer.
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
+        let thread_index = thread_index();
         loop {
+            let table_ptr = self.active_table.0.load(Ordering::SeqCst);
             // SAFETY: The safety issue here is active_table being an invalid
             // ptr. This should never happen since standby/active table are
             // created on creation and only dropped when AsLock is dropped. In
             // between they are swapped, but that shouldn't affect their
             // valididty as pointers.
-            let table = unsafe { &*self.active_table.load(Ordering::SeqCst) };
+            let table = unsafe { &*table_ptr };
+            // Both tables have the same number of shards, always a power of
+            // two, so the shard can be picked with a mask.
+            let shard = thread_index & (table.readers.len() - 1);
+            let counter = &table.readers[shard].0;
 
-            // Loading the pointer and locking the table are not atomic. Between
-            // them a writer may swap the tables and then write lock the table we
-            // loaded (now the standby table). Using `read` here would block
-            // until that write finished. Instead use `try_read`, which only fails
-            // when the table is (or is about to be) write locked, which can only
-            // happen to the standby table. In that case the table we loaded is
-            // stale, so reload the new active table and try again.
+            // Announce this reader on the table, then check that the table is
+            // still the active one. Loading the pointer and incrementing the
+            // counter are not atomic: between them a writer may swap the
+            // tables and start mutating the table we loaded (now the standby
+            // table), having already seen our counter at 0.
             //
+            // All four accesses involved (the writer's swap and its counter
+            // loads, our increment and our reload) are SeqCst, so they are in
+            // a single total order. If our reload still sees `table_ptr`, our
+            // increment came before the swap, which came before the writer
+            // checked the counters, so the writer will wait for this guard. If
+            // our reload sees a different table, a swap happened and we back
+            // out without touching the data.
+            counter.fetch_add(1, Ordering::SeqCst);
+            if self.active_table.0.load(Ordering::SeqCst) == table_ptr {
+                return AsLockReadGuard {
+                    // SAFETY: The writer only mutates the standby table, after
+                    // waiting for its counters to reach 0. This table is
+                    // active, and our increment keeps the writer from mutating
+                    // it until the guard (which decrements it) is dropped.
+                    data: unsafe { &*table.data.get() },
+                    counter,
+                };
+            }
+
             // Each retry requires a writer to have swapped the tables since the
             // last load, so readers make progress unless writers continuously
             // complete writes in that tiny window (lock-free, not wait-free).
-            if let Some(guard) = table.try_read() {
-                return guard;
-            }
+            counter.fetch_sub(1, Ordering::Release);
             spin_loop();
         }
     }
@@ -115,24 +239,35 @@ impl<T> AsLock<T> {
         // Done first to ensure that writes are single threaded.
         let mut ops_to_replay = self.ops_to_replay.lock();
 
-        // Grab the standby table and obtain a `AsLockWriteGuard` to it. This may hang
-        // on `AsLockReadGuard`s which exist from before the last swap.
-        //
         // SAFETY: The safety issue here is standby_table being an invalid ptr.
         // This should never happen since standby/active table are created on
         // creation and only dropped when `AsLock` is dropped. In between they
         // are swapped, but that shouldn't affect their valididty as pointers.
-        let mut wg = unsafe { &*self.standby_table.load(Ordering::SeqCst) }.write();
+        let standby = unsafe { &*self.standby_table.load(Ordering::SeqCst) };
+
+        // Wait for `AsLockReadGuard`s which exist from before the last swap.
+        // Each shard only needs to be seen at 0 once: any reader incrementing
+        // it after that will see the swap when it reloads `active_table` and
+        // back out without touching the data (see `read`).
+        for shard in &*standby.readers {
+            while shard.0.load(Ordering::SeqCst) != 0 {
+                spin_loop();
+            }
+        }
+
+        // SAFETY: All readers have left the standby table, and none will use
+        // it until the next swap (see above). `ops_to_replay` guarantees this
+        // is the only writer, so this is the only reference to the data.
+        let data = unsafe { &mut *standby.data.get() };
 
         // Replay all ops on the standby table.
         for op in ops_to_replay.drain(..) {
-            op(&mut wg);
+            op(data);
         }
-        ops_to_replay.clear();
 
         AsLockWriteGuard {
-            guard: ManuallyDrop::new(wg),
-            active_table: &self.active_table,
+            data,
+            active_table: &self.active_table.0,
             standby_table: &self.standby_table,
             ops_to_replay,
         }
@@ -144,7 +279,7 @@ impl<T> Drop for AsLock<T> {
         // SAFETY: Tables are created on class creation, and while swapped, they
         // are never changed to an invalid state during the life of `AsLock`.
         unsafe {
-            let _active_table = Box::from_raw(self.active_table.load(Ordering::SeqCst));
+            let _active_table = Box::from_raw(self.active_table.0.load(Ordering::SeqCst));
             let _standby_table = Box::from_raw(self.standby_table.load(Ordering::SeqCst));
         }
     }
@@ -154,6 +289,7 @@ impl<T> AsLock<T>
 where
     T: Clone,
 {
+    /// Create an `AsLock` with one reader shard per core.
     pub fn new(t: T) -> AsLock<T> {
         Self::from_identical(t.clone(), t)
     }
@@ -179,6 +315,27 @@ impl<T: fmt::Debug> fmt::Debug for AsLock<T> {
     }
 }
 
+impl<T> Drop for AsLockReadGuard<'_, T> {
+    /// Notify the writer that this reader is done with the table. Release so
+    /// that our reads of the data happen before the writer's next mutation.
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl<T> std::ops::Deref for AsLockReadGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        self.data
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for AsLockReadGuard<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.data.fmt(f)
+    }
+}
+
 impl<T> AsLockWriteGuard<'_, T> {
     /// Takes an update which will change the state of the underlying data. This
     /// is done through the interface of `UpdateTables`.
@@ -193,7 +350,7 @@ impl<T> AsLockWriteGuard<'_, T> {
         &'a mut self,
         mut update: impl UpdateTables<'a, T, R> + 'static + Sized + Send,
     ) -> R {
-        let res = update.apply_first(&mut self.guard);
+        let res = update.apply_first(self.data);
 
         self.ops_to_replay.push(Box::new(move |table| {
             update.apply_second(table);
@@ -211,7 +368,7 @@ impl<T> AsLockWriteGuard<'_, T> {
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
     ) -> R {
-        let res = update(&mut self.guard);
+        let res = update(self.data);
 
         self.ops_to_replay.push(Box::new(move |table| {
             update(table);
@@ -223,24 +380,14 @@ impl<T> AsLockWriteGuard<'_, T> {
 
 impl<T> Drop for AsLockWriteGuard<'_, T> {
     fn drop(&mut self) {
-        // SAFETY: We must guarantee that all calls to AsLockWriteGuard::drop drop
-        // self.guard to unlock the table.
-        //
-        // SAFETY: We can guarantee that the guard is valid (and therefore safe
-        // to drop), because the value is only ever set on AsLockWriteGuard creation
-        // from a valid value and is never changed.
-        unsafe { ManuallyDrop::drop(&mut self.guard) };
-
-        // Swap the tables after releasing the RwLockAsLockWriteGuard to guarantee
-        // reads are never blocked.
-        fence(Ordering::SeqCst);
-
         let active_table = self.active_table.load(Ordering::SeqCst);
         let standby_table = self.standby_table.load(Ordering::SeqCst);
         assert_ne!(active_table, standby_table);
 
-        // Swap the active and standby tables. These should never fail because
-        // there can only ever be 1 writer which spawns only 1 AsLockWriteGuard.
+        // Swap the active and standby tables. This publishes the updates: the
+        // SeqCst store releases our writes to `data`, and readers load the
+        // pointer with SeqCst (acquire). These should never fail because there
+        // can only ever be 1 writer which spawns only 1 AsLockWriteGuard.
         let res = self.active_table.compare_exchange(
             active_table,
             standby_table,
@@ -265,7 +412,7 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
 impl<T> std::ops::Deref for AsLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        &self.guard
+        self.data
     }
 }
 
@@ -464,9 +611,82 @@ mod test {
             format!("{aslock:?}"),
             "AsLock { num_ops_to_replay: 1, standby_table: [2], active_table: [2] }"
         );
-        // The aliased sync lock shows up in this debug. What we mostly care
-        // about is that this says AsLockReadGuard and shows the underlying data. It's
-        // fine to update this if we ever change the underlying RwLock.
+        // The read guard is transparent in debug output, like a std/parking_lot
+        // read guard: it shows only the underlying data.
         assert_eq!(format!("{:?}", aslock.read()), "[2]");
+    }
+
+    #[test]
+    fn cache_padded() {
+        // Each shard must sit on its own cache line.
+        assert!(std::mem::align_of::<CachePadded<AtomicUsize>>() >= 64);
+        assert_eq!(
+            std::mem::size_of::<CachePadded<AtomicUsize>>(),
+            std::mem::align_of::<CachePadded<AtomicUsize>>()
+        );
+    }
+
+    #[test]
+    fn nested_reads() {
+        let aslock = AsLock::<i32>::new(1);
+        let rg1 = aslock.read();
+        let rg2 = aslock.read();
+        assert_eq!(*rg1 + *rg2, 2);
+        drop(rg1);
+        drop(rg2);
+        // Both guards released their shard, so 2 writes (which wait on each
+        // table in turn) don't hang.
+        aslock.write().update_tables_closure(|t| *t += 1);
+        aslock.write().update_tables_closure(|t| *t += 1);
+        assert_eq!(*aslock.read(), 3);
+    }
+
+    #[test]
+    fn read_guard_dropped_on_other_thread() {
+        let aslock = AsLock::<i32>::new(1);
+        let rg = aslock.read();
+        thread::scope(|s| {
+            s.spawn(move || {
+                assert_eq!(*rg, 1);
+                drop(rg);
+            });
+        });
+        // The guard's shard was decremented by the other thread, so writes
+        // don't hang waiting for it.
+        aslock.write().update_tables_closure(|t| *t += 1);
+        aslock.write().update_tables_closure(|t| *t += 1);
+        assert_eq!(*aslock.read(), 3);
+    }
+
+    #[test]
+    fn write_waits_for_old_read_guard() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        let aslock = Arc::new(AsLock::<i32>::new(1));
+        let rg = aslock.read();
+        // The first write uses the other table, so it doesn't wait on `rg`,
+        // but it swaps the tables so that `rg` now points to the standby table.
+        aslock.write().update_tables_closure(|t| *t += 1);
+
+        let wrote = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let aslock = Arc::clone(&aslock);
+            let wrote = Arc::clone(&wrote);
+            thread::spawn(move || {
+                aslock.write().update_tables_closure(|t| *t += 1);
+                wrote.store(true, Ordering::SeqCst);
+            })
+        };
+
+        thread::sleep(Duration::from_millis(50));
+        assert!(!wrote.load(Ordering::SeqCst));
+        // Old guard still sees the value from before the swap.
+        assert_eq!(*rg, 1);
+        drop(rg);
+
+        assert!(writer.join().is_ok());
+        assert!(wrote.load(Ordering::SeqCst));
+        assert_eq!(*aslock.read(), 3);
     }
 }

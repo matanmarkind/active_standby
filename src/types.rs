@@ -9,7 +9,7 @@ pub(crate) use loom::sync::Arc;
 #[cfg(not(loom))]
 pub(crate) use std::hint::spin_loop;
 #[cfg(not(loom))]
-pub(crate) use std::sync::atomic::{fence, AtomicPtr, AtomicUsize, Ordering};
+pub(crate) use std::sync::atomic::{fence, AtomicPtr, AtomicU16, AtomicUsize, Ordering};
 #[cfg(not(loom))]
 pub(crate) use std::sync::Arc;
 
@@ -43,54 +43,190 @@ impl<T> Mutex<T> {
     }
 }
 
-// Wrap RwLock since loom and parking_lot have different APIs (loom poisons on
-// error).
-#[cfg(loom)]
-pub type InnerRwLock<T> = loom::sync::RwLock<T>;
-#[cfg(loom)]
-pub type RwLockReadGuard<'r, T> = loom::sync::RwLockReadGuard<'r, T>;
-#[cfg(loom)]
-pub type RwLockWriteGuard<'w, T> = loom::sync::RwLockWriteGuard<'w, T>;
+// Each thread that reads a `sync::AsLock` gets a small index, which picks its
+// reader counter (shard): `thread_index & (num_shards - 1)`. The goal is to
+// give concurrent readers different counters, so they don't contend.
+//
+// A thread claims the least used index the first time it reads and releases it
+// when it exits, so exited threads' indices are reused. Threads can still end
+// up sharing a shard, e.g. when more threads are alive than a lock has shards,
+// or after many threads have come and gone. That is always correct; those
+// threads just contend on one counter.
 
-#[cfg(not(loom))]
-pub type InnerRwLock<T> = parking_lot::RwLock<T>;
-#[cfg(not(loom))]
-pub type RwLockReadGuard<'r, T> = parking_lot::RwLockReadGuard<'r, T>;
-#[cfg(not(loom))]
-pub type RwLockWriteGuard<'w, T> = parking_lot::RwLockWriteGuard<'w, T>;
+/// Number of distinct thread indices, and so the most shards a lock can use.
+pub(crate) const NUM_THREAD_INDICES: usize = 1024;
 
-#[derive(Default)]
-pub struct RwLock<T> {
-    inner: InnerRwLock<T>,
+/// Number of live threads holding each index. Only touched when a thread first
+/// reads and when it exits, never on the read path, so it isn't cache padded.
+/// `u16` keeps the table small (2 KiB); filling every index would take about
+/// 67 million live threads.
+#[cfg(not(loom))]
+static THREADS_PER_INDEX: [AtomicU16; NUM_THREAD_INDICES] =
+    [const { AtomicU16::new(0) }; NUM_THREAD_INDICES];
+
+/// A thread's claimed index, released when the thread exits.
+#[cfg(not(loom))]
+struct ThreadIndex {
+    index: usize,
+    // The table the index was claimed from, and is released to.
+    threads_per_index: &'static [AtomicU16],
 }
 
-impl<T> RwLock<T> {
-    /// Returns `None` if the lock is write locked, or if a writer is waiting
-    /// for existing readers to release it. Never waits for the writer.
-    pub fn try_read(&self) -> Option<RwLockReadGuard<'_, T>> {
-        #[cfg(loom)]
-        return self.inner.try_read().ok();
-        // Use `try_read_for` with a zero timeout instead of `try_read`. When
-        // many readers contend on the lock word, `try_read` retries its CAS in
-        // a tight loop, while `try_read_for` backs off between attempts like
-        // `read` does (measurably faster with 14 concurrent readers). With a
-        // zero timeout it never sleeps waiting for a writer; if one holds the
-        // lock it gives up after a brief spin.
-        #[cfg(not(loom))]
-        return self.inner.try_read_for(std::time::Duration::ZERO);
-    }
-
-    pub fn write(&self) -> RwLockWriteGuard<'_, T> {
-        #[cfg(loom)]
-        return self.inner.write().unwrap();
-        #[cfg(not(loom))]
-        return self.inner.write();
-    }
-
-    pub fn new(t: T) -> RwLock<T> {
-        RwLock {
-            inner: InnerRwLock::new(t),
+#[cfg(not(loom))]
+impl ThreadIndex {
+    fn claim(threads_per_index: &'static [AtomicU16]) -> ThreadIndex {
+        ThreadIndex {
+            index: claim_thread_index(threads_per_index),
+            threads_per_index,
         }
+    }
+}
+
+#[cfg(not(loom))]
+impl Drop for ThreadIndex {
+    fn drop(&mut self) {
+        release_thread_index(self.threads_per_index, self.index);
+    }
+}
+
+/// Claim the lowest index with the fewest threads on it.
+///
+/// Panics if every index is full, which is out of reach in practice (see
+/// `THREADS_PER_INDEX`).
+#[cfg(not(loom))]
+fn claim_thread_index(threads_per_index: &[AtomicU16]) -> usize {
+    loop {
+        let mut best_index = 0;
+        let mut best_count = u16::MAX;
+        for (index, count) in threads_per_index.iter().enumerate() {
+            let count = count.load(Ordering::Relaxed);
+            if count < best_count {
+                best_index = index;
+                best_count = count;
+                if count == 0 {
+                    break;
+                }
+            }
+        }
+        let new_count = best_count
+            .checked_add(1)
+            .expect("every AsLock thread index is full");
+
+        // Scanning and incrementing aren't atomic, so another thread may have
+        // claimed this index in between; if so, rescan. Relaxed is enough since
+        // this only guides placement and doesn't guard any data.
+        if threads_per_index[best_index]
+            .compare_exchange(best_count, new_count, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return best_index;
+        }
+    }
+}
+
+#[cfg(not(loom))]
+fn release_thread_index(threads_per_index: &[AtomicU16], index: usize) {
+    threads_per_index[index].fetch_sub(1, Ordering::Relaxed);
+}
+
+#[cfg(not(loom))]
+std::thread_local! {
+    static THREAD_INDEX: ThreadIndex = ThreadIndex::claim(&THREADS_PER_INDEX);
+}
+
+#[cfg(not(loom))]
+pub(crate) fn thread_index() -> usize {
+    // `try_with` fails if called from another thread local's destructor after
+    // this one was destroyed. Any index is correct, so fall back to 0.
+    THREAD_INDEX.try_with(|i| i.index).unwrap_or(0)
+}
+
+// Loom doesn't run the allocator above, and doesn't need to. It can't: loom
+// needs its own thread locals and statics, so that they reset between
+// executions, and a static array of loom atomics can't be built. Scanning 1024
+// atomics would also multiply the interleavings loom explores. And it needn't:
+// the index only picks a shard, and any shard is correct, so nothing the
+// allocator does can cause a race for loom to find. Its unit tests below cover
+// it instead.
+//
+// Under loom, indices are handed out in order, one per thread. This also lets
+// a model know which shard each of its threads uses.
+#[cfg(loom)]
+loom::lazy_static! {
+    static ref NEXT_THREAD_INDEX: AtomicUsize = AtomicUsize::new(0);
+}
+#[cfg(loom)]
+loom::thread_local! {
+    static THREAD_INDEX: usize = NEXT_THREAD_INDEX.fetch_add(1, Ordering::Relaxed);
+}
+#[cfg(loom)]
+pub(crate) fn thread_index() -> usize {
+    THREAD_INDEX.with(|i| *i)
+}
+
+#[cfg(all(test, not(loom)))]
+mod thread_index_test {
+    use super::*;
+
+    fn table(counts: &[u16]) -> Vec<AtomicU16> {
+        counts.iter().map(|c| AtomicU16::new(*c)).collect()
+    }
+
+    fn counts(table: &[AtomicU16]) -> Vec<u16> {
+        table.iter().map(|c| c.load(Ordering::Relaxed)).collect()
+    }
+
+    #[test]
+    fn claims_lowest_free_index() {
+        let table = table(&[0, 0, 0]);
+        assert_eq!(claim_thread_index(&table), 0);
+        assert_eq!(claim_thread_index(&table), 1);
+        assert_eq!(claim_thread_index(&table), 2);
+        assert_eq!(counts(&table), [1, 1, 1]);
+    }
+
+    #[test]
+    fn reuses_released_index() {
+        let table = table(&[1, 1, 1]);
+        release_thread_index(&table, 1);
+        assert_eq!(claim_thread_index(&table), 1);
+        assert_eq!(counts(&table), [1, 1, 1]);
+    }
+
+    #[test]
+    fn spreads_when_full() {
+        let table = table(&[2, 1, 2, 1]);
+        assert_eq!(claim_thread_index(&table), 1);
+        assert_eq!(claim_thread_index(&table), 3);
+        assert_eq!(claim_thread_index(&table), 0);
+        assert_eq!(counts(&table), [3, 2, 2, 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "every AsLock thread index is full")]
+    fn saturated() {
+        claim_thread_index(&table(&[u16::MAX, u16::MAX]));
+    }
+
+    #[test]
+    fn released_on_thread_exit() {
+        // A table of its own, since tests run in parallel and every thread that
+        // reads a lock claims an index from the global one.
+        static TABLE: [AtomicU16; 4] = [const { AtomicU16::new(0) }; 4];
+        std::thread_local! {
+            static INDEX: ThreadIndex = ThreadIndex::claim(&TABLE);
+        }
+
+        let index = std::thread::spawn(|| {
+            let index = INDEX.with(|i| i.index);
+            assert_eq!(counts(&TABLE), [1, 0, 0, 0]);
+            index
+        })
+        .join()
+        .unwrap();
+        assert_eq!(index, 0);
+        // Thread locals are destroyed before `join` returns.
+        assert_eq!(counts(&TABLE), [0, 0, 0, 0]);
     }
 }
 

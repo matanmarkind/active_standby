@@ -22,8 +22,12 @@
 //!    is conceptually similar to `Arc<RwLock>` (requires a separate `AsLockHandle`
 //!    per thread/task).
 //! 2. Sync - this centers around using an `AsLock`, which is meant to feel like a
-//!    `RwLock`. The main difference is that you still cannot gain direct write
-//!    access to the underlying table due to the need to keep them identical.
+//!    `RwLock`: it is `Sync`, so it can be shared via `Arc` without a handle per
+//!    thread/task. Readers announce themselves on a per-thread shard of the
+//!    reader count, so reads scale with the number of cores, though each read
+//!    still costs an atomic RMW that lockless reads avoid. The main difference
+//!    from a `RwLock` is that you still cannot gain direct write access to the
+//!    underlying table due to the need to keep them identical.
 //!
 //! The cost of minimizing contention is:
 //! 1. Memory - Internally there are 2 copies of the underlying type the user

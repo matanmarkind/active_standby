@@ -25,11 +25,13 @@ There are 2 flavors/modules:
 2. Sync - the convenience variant. This centers around using an `AsLock`, which
    is `Sync` and is meant to feel like a `RwLock`: put it in an `Arc` (or a
    `static`) and call `read()` from anywhere. Use this when you can't pass a
-   handle to each thread/task. Like lockless, reads never block on a writer,
-   but each read is a `RwLock` read lock on a shared table, so under heavy
-   concurrent reading it scales like a plain `RwLock`. You still cannot gain
-   direct write access to the underlying table due to the need to keep them
-   identical.
+   handle to each thread/task. Like lockless, reads never block on a writer.
+   Readers announce themselves on a per-thread, cache padded shard of the
+   reader count (one shard per core), so concurrent readers rarely touch the
+   same cache line and reads scale with the number of cores. Taking and
+   dropping a read guard still each cost an atomic read-modify-write, which
+   lockless reads avoid. You still cannot gain direct write access to the
+   underlying table due to the need to keep them identical.
 
 The benchmarks show the difference. Each runs N background threads reading
 nonstop (16-core x86_64, criterion means, see `benches/records/bench-3_0_0.txt`).

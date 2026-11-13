@@ -167,9 +167,19 @@ mod loom_tests {
         });
     }
 
+    // With readers and the writer spinning on shared counters, the number of
+    // interleavings grows about 4x per allowed preemption and the unbounded
+    // model doesn't finish in reasonable time. Bound it unless
+    // LOOM_MAX_PREEMPTIONS is set, to allow deeper runs locally.
+    const SYNC_MULTI_THREAD_PREEMPTION_BOUND: usize = 5;
+
     #[test]
     fn sync_multi_thread() {
-        loom::model(|| {
+        let mut builder = loom::model::Builder::new();
+        builder
+            .preemption_bound
+            .get_or_insert(SYNC_MULTI_THREAD_PREEMPTION_BOUND);
+        builder.check(|| {
             let table = Arc::new(AsLock::<i32>::new(1));
             {
                 let mut wg = table.write();
