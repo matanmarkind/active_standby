@@ -77,31 +77,6 @@ mod loom_tests {
     }
 
     #[test]
-    fn sync_single_thread() {
-        loom::model(|| {
-            let table = Arc::new(AsLock::<i32>::new(1));
-            {
-                let mut wg = table.write();
-                wg.update_tables(AddOne {});
-            }
-
-            let table2 = Arc::clone(&table);
-            let val = thread::spawn(move || *table2.read()).join().unwrap();
-
-            {
-                let mut wg = table.write();
-                wg.update_tables(AddOne {});
-            }
-
-            assert_eq!(val, 2);
-
-            let table2 = Arc::clone(&table);
-            let val = thread::spawn(move || *table2.read()).join().unwrap();
-            assert_eq!(val, 3);
-        });
-    }
-
-    #[test]
     fn lockless_multi_thread() {
         // Loom requires models to be deterministic. Without CondVar to
         // determine the actual order of execution, we can't promise the order
@@ -169,16 +144,20 @@ mod loom_tests {
 
     // With readers and the writer spinning on shared counters, the number of
     // interleavings grows about 4x per allowed preemption and the unbounded
-    // model doesn't finish in reasonable time. Bound it unless
+    // models don't finish in reasonable time. Bound them unless
     // LOOM_MAX_PREEMPTIONS is set, to allow deeper runs locally.
-    const SYNC_MULTI_THREAD_PREEMPTION_BOUND: usize = 5;
+    const MULTI_THREAD_PREEMPTION_BOUND: usize = 5;
 
-    fn sync_multi_thread(num_shards: usize) {
+    fn bounded_model(f: impl Fn() + Sync + Send + 'static) {
         let mut builder = loom::model::Builder::new();
         builder
             .preemption_bound
-            .get_or_insert(SYNC_MULTI_THREAD_PREEMPTION_BOUND);
-        builder.check(move || {
+            .get_or_insert(MULTI_THREAD_PREEMPTION_BOUND);
+        builder.check(f);
+    }
+
+    fn sync_multi_thread(num_shards: usize) {
+        bounded_model(move || {
             let table = Arc::new(AsLock::<i32>::with_shards(1, num_shards));
             {
                 let mut wg = table.write();
@@ -220,5 +199,71 @@ mod loom_tests {
     #[test]
     fn sync_multi_thread_two_shards() {
         sync_multi_thread(2);
+    }
+
+    // A read guard that outlives a swap is left on the standby table, so the
+    // next write, on another thread, must wait for it before mutating that
+    // table. This is the wait that protects readers; the other models mostly
+    // take short reads that the writer rarely has to wait for.
+    fn sync_write_waits_for_reader(num_shards: usize) {
+        bounded_model(move || {
+            let table = Arc::new(AsLock::<i32>::with_shards(1, num_shards));
+            let rg = table.read();
+            // Updates the other table, then swaps: `rg` is now on the standby.
+            table.write().update_tables(AddOne {});
+
+            let table2 = Arc::clone(&table);
+            let writer_handle = thread::spawn(move || {
+                table2.write().update_tables(AddOne {});
+            });
+
+            // Unchanged while the writer waits for this guard.
+            assert_eq!(*rg, 1);
+            drop(rg);
+
+            assert!(writer_handle.join().is_ok());
+            assert_eq!(*table.read(), 3);
+        });
+    }
+
+    #[test]
+    fn sync_write_waits_for_reader_one_shard() {
+        sync_write_waits_for_reader(1);
+    }
+
+    #[test]
+    fn sync_write_waits_for_reader_two_shards() {
+        sync_write_waits_for_reader(2);
+    }
+
+    // A sync read guard is `Send`, so it may be dropped on a thread with a
+    // different reader shard. It must release the shard it was taken on, or the
+    // writer, which is waiting for it, would never see the guard go. Unlike the
+    // unit test of the same name, the writer here waits while the guard is used
+    // and dropped on the other thread, so loom also checks that the guard's reads
+    // happen before the writer's mutation.
+    #[test]
+    fn sync_read_guard_dropped_on_other_thread() {
+        bounded_model(|| {
+            // Read guards borrow the lock, and loom has no scoped threads, so
+            // leak it to move a guard to another thread.
+            let table: &'static AsLock<i32> = Box::leak(Box::new(AsLock::with_shards(1, 2)));
+            let rg = table.read();
+            table.write().update_tables(AddOne {});
+
+            let reader_handle = thread::spawn(move || {
+                // Read first so that this thread claims its own shard (thread
+                // indices are handed out in order under loom).
+                assert_eq!(*table.read(), 2);
+                assert_eq!(*rg, 1);
+                drop(rg);
+            });
+
+            // Waits for `rg`, wherever it is dropped.
+            table.write().update_tables(AddOne {});
+
+            assert!(reader_handle.join().is_ok());
+            assert_eq!(*table.read(), 3);
+        });
     }
 }
