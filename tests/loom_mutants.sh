@@ -34,7 +34,7 @@ export RUSTFLAGS="--cfg loom"
 export CARGO_TARGET_DIR="$work/target"
 
 sync=src/primitives/sync.rs
-lockless=src/primitives/lockless.rs
+unsync=src/primitives/unsync.rs
 
 # Loom's messages when `TrackedCell` catches a read and a write (or two
 # writes) of the same table: either they aren't ordered by happens-before
@@ -48,7 +48,7 @@ failures=()
 # mutant <name> <file> <expect> <old> <new>
 #
 # Only the models for the mutated primitive are run: the name's prefix (sync_
-# or lockless_) is also the prefix of their test names.
+# or unsync_) is also the prefix of their test names.
 mutant() {
     local name=$1 file=$2 expect=$3 old=$4 new=$5
     local path="$work/crate/$file"
@@ -160,37 +160,37 @@ mutant sync_swap_relaxed "$sync" "$race" \
     $'let res = self.active_table.compare_exchange(\n            active_table,\n            standby_table,\n            Ordering::Release,\n            Ordering::Relaxed,' \
     $'let res = self.active_table.compare_exchange(\n            active_table,\n            standby_table,\n            Ordering::Relaxed,\n            Ordering::Relaxed,'
 
-# lockless::AsLockHandle
+# unsync::AsLockHandle
 
-mutant lockless_writer_ignores_readers "$lockless" "$race" \
+mutant unsync_writer_ignores_readers "$unsync" "$race" \
     'epoch <= *first_epoch_after_swap && *first_epoch_after_swap % 2 != 0' \
     'false && epoch <= *first_epoch_after_swap && *first_epoch_after_swap % 2 != 0'
 
-mutant lockless_reader_no_fence "$lockless" "$race" \
+mutant unsync_reader_no_fence "$unsync" "$race" \
     $'epoch.store(old_epoch + 1, Ordering::Relaxed);\n        fence(Ordering::SeqCst);' \
     'epoch.store(old_epoch + 1, Ordering::Relaxed);'
 
-mutant lockless_writer_no_fence "$lockless" "$race" \
+mutant unsync_writer_no_fence "$unsync" "$race" \
     $'// reordered after a later load.\n            fence(Ordering::SeqCst);' \
     '// reordered after a later load.'
 
-mutant lockless_table_load_relaxed "$lockless" "$race" \
+mutant unsync_table_load_relaxed "$unsync" "$race" \
     'let active_table = unsafe { &*table.load(Ordering::Acquire) };' \
     'let active_table = unsafe { &*table.load(Ordering::Relaxed) };'
 
-mutant lockless_swap_relaxed "$lockless" "$race" \
+mutant unsync_swap_relaxed "$unsync" "$race" \
     $'writer.active_table,\n                Ordering::Release,' \
     $'writer.active_table,\n                Ordering::Relaxed,'
 
-mutant lockless_await_epoch_relaxed "$lockless" "$race" \
+mutant unsync_await_epoch_relaxed "$unsync" "$race" \
     'Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),' \
     'Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Relaxed),'
 
-mutant lockless_swap_epoch_relaxed "$lockless" "$race" \
+mutant unsync_swap_epoch_relaxed "$unsync" "$race" \
     'let first_epoch_after_swap = table_and_epoch.epoch.load(Ordering::Acquire);' \
     'let first_epoch_after_swap = table_and_epoch.epoch.load(Ordering::Relaxed);'
 
-mutant lockless_guard_drop_relaxed "$lockless" "$race" \
+mutant unsync_guard_drop_relaxed "$unsync" "$race" \
     'self.epoch.store(old_epoch + 1, Ordering::Release);' \
     'self.epoch.store(old_epoch + 1, Ordering::Relaxed);'
 
@@ -205,7 +205,7 @@ exempt() {
     printf '%s\0%s\0' "$1" "$2" >>"$work/exempt"
 }
 
-exempt "$lockless" 'let old_epoch = epoch.load(Ordering::Acquire);' \
+exempt "$unsync" 'let old_epoch = epoch.load(Ordering::Acquire);' \
     'Only needed for a guard dropped on another thread with no sync back, where read can panic "Reader is not reentrant" first, so no model can show it.'
 
 touch "$work/targets" "$work/exempt"

@@ -2,13 +2,13 @@
 //! sound for them to be. These mirror the std types they stand in for:
 //! - `sync::AsLock<T>` behaves like `RwLock<T>`: `Send` if `T: Send`, `Sync`
 //!   if `T: Send + Sync`.
-//! - `lockless::AsLockHandle<T>` behaves like `Arc<RwLock<T>>`, minus `Sync`:
+//! - `unsync::AsLockHandle<T>` behaves like `Arc<RwLock<T>>`, minus `Sync`:
 //!   `Send` if `T: Send + Sync`, never `Sync`.
 //!
 //! The tables are held behind `AtomicPtr`, which is `Send + Sync` for any `T`,
 //! so without explicit markers these bounds silently disappear.
 
-use active_standby::{lockless, sync};
+use active_standby::{sync, unsync};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -32,23 +32,23 @@ assert_not_impl_any!(sync::collections::AsVec<SendNotSync>: Sync);
 assert_not_impl_any!(sync::collections::AsVec<Neither>: Send, Sync);
 assert_not_impl_any!(sync::collections::AsHashMap<i32, Neither>: Send, Sync);
 
-// lockless::AsLockHandle and the generated collections built on it.
-assert_impl_all!(lockless::AsLockHandle<i32>: Send);
-assert_not_impl_any!(lockless::AsLockHandle<i32>: Sync);
-assert_not_impl_any!(lockless::AsLockHandle<SendNotSync>: Send, Sync);
-assert_not_impl_any!(lockless::AsLockHandle<SyncNotSend>: Send, Sync);
-assert_not_impl_any!(lockless::AsLockHandle<Neither>: Send, Sync);
+// unsync::AsLockHandle and the generated collections built on it.
+assert_impl_all!(unsync::AsLockHandle<i32>: Send);
+assert_not_impl_any!(unsync::AsLockHandle<i32>: Sync);
+assert_not_impl_any!(unsync::AsLockHandle<SendNotSync>: Send, Sync);
+assert_not_impl_any!(unsync::AsLockHandle<SyncNotSend>: Send, Sync);
+assert_not_impl_any!(unsync::AsLockHandle<Neither>: Send, Sync);
 
-assert_impl_all!(lockless::collections::AsVecHandle<i32>: Send);
-assert_not_impl_any!(lockless::collections::AsVecHandle<i32>: Sync);
-assert_not_impl_any!(lockless::collections::AsVecHandle<SendNotSync>: Send);
-assert_not_impl_any!(lockless::collections::AsHashMapHandle<i32, Neither>: Send);
+assert_impl_all!(unsync::collections::AsVecHandle<i32>: Send);
+assert_not_impl_any!(unsync::collections::AsVecHandle<i32>: Sync);
+assert_not_impl_any!(unsync::collections::AsVecHandle<SendNotSync>: Send);
+assert_not_impl_any!(unsync::collections::AsHashMapHandle<i32, Neither>: Send);
 
-// sync::AsLockReadGuard behaves like `&T` (as does lockless::AsLockReadGuard):
+// sync::AsLockReadGuard behaves like `&T` (as does unsync::AsLockReadGuard):
 // `Send` and `Sync` if `T: Sync`. Dropping it on another thread is fine since it
 // decrements the exact counter it incremented.
 assert_impl_all!(sync::AsLockReadGuard<'static, i32>: Send, Sync);
 assert_impl_all!(sync::AsLockReadGuard<'static, SyncNotSend>: Send, Sync);
 assert_not_impl_any!(sync::AsLockReadGuard<'static, SendNotSync>: Send, Sync);
 assert_not_impl_any!(sync::AsLockReadGuard<'static, Neither>: Send, Sync);
-assert_impl_all!(lockless::AsLockReadGuard<'static, i32>: Send, Sync);
+assert_impl_all!(unsync::AsLockReadGuard<'static, i32>: Send, Sync);

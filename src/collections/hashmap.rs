@@ -60,11 +60,11 @@ where
 }
 
 /// Implementation of `HashMap` for use in the `active_standby` model.
-/// `lockless::AsLockHandle<K, V>`, should function similarly to
+/// `unsync::AsLockHandle<K, V>`, should function similarly to
 /// `Arc<RwLock<HashMap<K, V>>>`.
-pub mod lockless {
+pub mod unsync {
     use super::*;
-    crate::generate_lockless_aslockhandle!(HashMap<K, V>);
+    crate::generate_unsync_aslockhandle!(HashMap<K, V>);
 
     impl<'a, K, V> AsLockWriteGuard<'_, K, V>
     where

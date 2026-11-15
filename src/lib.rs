@@ -17,15 +17,16 @@
 //!    having to provide a mutator function.
 //!
 //! There are 2 flavors/modules:
-//! 1. Lockless - this variant trades off increased performance against changing the
+//! 1. Unsync - this variant trades off increased performance against changing the
 //!    API to be less like a `RwLock`. This centers around the `AsLockHandle`, which
 //!    is conceptually similar to `Arc<RwLock>` (requires a separate `AsLockHandle`
-//!    per thread/task).
+//!    per thread/task: it is `Send` but not `Sync`, hence the name). Named
+//!    `lockless` before 3.0.0.
 //! 2. Sync - this centers around using an `AsLock`, which is meant to feel like a
 //!    `RwLock`: it is `Sync`, so it can be shared via `Arc` without a handle per
 //!    thread/task. Readers announce themselves on a per-thread shard of the
 //!    reader count, so reads scale with the number of cores, though each read
-//!    still costs an atomic RMW that lockless reads avoid. The main difference
+//!    still costs an atomic RMW that unsync reads avoid. The main difference
 //!    from a `RwLock` is that you still cannot gain direct write access to the
 //!    underlying table due to the need to keep them identical.
 //!
@@ -41,7 +42,7 @@
 //! ### Example
 //! Example of the 3 usage patterns: build your own wrapper, use prebuilt
 //! collections, and use the primitives. Each of these can be done with both
-//! sync and lockless.
+//! sync and unsync.
 //! ```rust
 //! use std::thread::sleep;
 //! use std::time::Duration;
@@ -53,7 +54,7 @@
 //! mod wrapper {
 //!     use active_standby::UpdateTables;
 //!
-//!     active_standby::generate_lockless_aslockhandle!(i32);
+//!     active_standby::generate_unsync_aslockhandle!(i32);
 //!
 //!     struct AddOne {}
 //!
@@ -159,7 +160,7 @@ mod collections;
 mod primitives;
 
 pub use crate::types::UpdateTables;
-pub mod lockless {
+pub mod unsync {
 
     /// Premade structs which wrap standard collection in the active standby
     /// model. This allows for the API to match `RwLock<T>` while under the hood
@@ -168,27 +169,99 @@ pub mod lockless {
     pub mod collections {
         // Inline the re-export to make rustdocs more readable.
         #[doc(inline)]
-        pub use crate::collections::btreemap::lockless::{
+        pub use crate::collections::btreemap::unsync::{
             AsLockHandle as AsBTreeMapHandle, AsLockWriteGuard as AsBTreeMapWriteGuard,
         };
         #[doc(inline)]
-        pub use crate::collections::btreeset::lockless::{
+        pub use crate::collections::btreeset::unsync::{
             AsLockHandle as AsBTreeSetHandle, AsLockWriteGuard as AsBTreeSetWriteGuard,
         };
         #[doc(inline)]
-        pub use crate::collections::hashmap::lockless::{
+        pub use crate::collections::hashmap::unsync::{
             AsLockHandle as AsHashMapHandle, AsLockWriteGuard as AsHashMapWriteGuard,
         };
         #[doc(inline)]
-        pub use crate::collections::hashset::lockless::{
+        pub use crate::collections::hashset::unsync::{
             AsLockHandle as AsHashSetHandle, AsLockWriteGuard as AsHashSetWriteGuard,
         };
         #[doc(inline)]
-        pub use crate::collections::vec::lockless::{
+        pub use crate::collections::vec::unsync::{
             AsLockHandle as AsVecHandle, AsLockWriteGuard as AsVecWriteGuard,
         };
     }
-    pub use crate::primitives::lockless::{AsLockHandle, AsLockReadGuard, AsLockWriteGuard};
+    pub use crate::primitives::unsync::{AsLockHandle, AsLockReadGuard, AsLockWriteGuard};
+}
+
+/// Renamed to `unsync` in 3.0.0. Both flavors' reads are lock free, so the
+/// flavors are now named by how they are shared: an `unsync` handle per
+/// thread/task, or one `sync` lock shared by all.
+// Deprecated aliases rather than `pub use crate::unsync::*`: rustc doesn't
+// warn about paths through a deprecated module, only about deprecated items.
+#[deprecated(since = "3.0.0", note = "renamed to `unsync`")]
+pub mod lockless {
+    #[deprecated(since = "3.0.0", note = "renamed to `unsync::AsLockHandle`")]
+    pub type AsLockHandle<T> = crate::unsync::AsLockHandle<T>;
+    #[deprecated(since = "3.0.0", note = "renamed to `unsync::AsLockReadGuard`")]
+    pub type AsLockReadGuard<'r, T> = crate::unsync::AsLockReadGuard<'r, T>;
+    #[deprecated(since = "3.0.0", note = "renamed to `unsync::AsLockWriteGuard`")]
+    pub type AsLockWriteGuard<'w, T> = crate::unsync::AsLockWriteGuard<'w, T>;
+
+    pub mod collections {
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsBTreeMapHandle`"
+        )]
+        pub type AsBTreeMapHandle<K, V> = crate::unsync::collections::AsBTreeMapHandle<K, V>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsBTreeMapWriteGuard`"
+        )]
+        pub type AsBTreeMapWriteGuard<'w, K, V> =
+            crate::unsync::collections::AsBTreeMapWriteGuard<'w, K, V>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsBTreeSetHandle`"
+        )]
+        pub type AsBTreeSetHandle<T> = crate::unsync::collections::AsBTreeSetHandle<T>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsBTreeSetWriteGuard`"
+        )]
+        pub type AsBTreeSetWriteGuard<'w, T> =
+            crate::unsync::collections::AsBTreeSetWriteGuard<'w, T>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsHashMapHandle`"
+        )]
+        pub type AsHashMapHandle<K, V> = crate::unsync::collections::AsHashMapHandle<K, V>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsHashMapWriteGuard`"
+        )]
+        pub type AsHashMapWriteGuard<'w, K, V> =
+            crate::unsync::collections::AsHashMapWriteGuard<'w, K, V>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsHashSetHandle`"
+        )]
+        pub type AsHashSetHandle<T> = crate::unsync::collections::AsHashSetHandle<T>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsHashSetWriteGuard`"
+        )]
+        pub type AsHashSetWriteGuard<'w, T> =
+            crate::unsync::collections::AsHashSetWriteGuard<'w, T>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsVecHandle`"
+        )]
+        pub type AsVecHandle<T> = crate::unsync::collections::AsVecHandle<T>;
+        #[deprecated(
+            since = "3.0.0",
+            note = "renamed to `unsync::collections::AsVecWriteGuard`"
+        )]
+        pub type AsVecWriteGuard<'w, T> = crate::unsync::collections::AsVecWriteGuard<'w, T>;
+    }
 }
 
 pub mod sync {

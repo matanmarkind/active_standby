@@ -1,6 +1,6 @@
 use super::*;
 
-mod lockless_test {
+mod unsync_test {
     use super::*;
     use crate::assert_tables_eq;
     use maplit::*;
@@ -12,7 +12,7 @@ mod lockless_test {
             "world" => 2,
         };
 
-        let table = lockless::AsLockHandle::<&str, i32>::default();
+        let table = unsync::AsLockHandle::<&str, i32>::default();
         {
             let mut wg = table.write();
             wg.insert("hello", 1);
@@ -24,7 +24,7 @@ mod lockless_test {
 
     #[test]
     fn clear() {
-        let table = lockless::AsLockHandle::<&str, i32>::default();
+        let table = unsync::AsLockHandle::<&str, i32>::default();
         {
             let mut wg = table.write();
             wg.insert("hello", 1);
@@ -43,7 +43,7 @@ mod lockless_test {
             "hello" => 1,
         };
 
-        let table = lockless::AsLockHandle::<&str, i32>::default();
+        let table = unsync::AsLockHandle::<&str, i32>::default();
         {
             let mut wg = table.write();
             wg.insert("hello", 1);
@@ -61,7 +61,7 @@ mod lockless_test {
             "hello" => 1,
         };
 
-        let table = lockless::AsLockHandle::<&str, i32>::default();
+        let table = unsync::AsLockHandle::<&str, i32>::default();
         {
             let mut wg = table.write();
             wg.insert("hello", 1);
@@ -82,7 +82,7 @@ mod lockless_test {
             "joe" => 4,
         };
 
-        let table = lockless::AsLockHandle::<&str, i32>::default();
+        let table = unsync::AsLockHandle::<&str, i32>::default();
         {
             let map1 = btreemap! {
                 "hello" => 1,
@@ -103,7 +103,7 @@ mod lockless_test {
 
     #[test]
     fn retain() {
-        let table = lockless::AsLockHandle::new(btreemap! {
+        let table = unsync::AsLockHandle::new(btreemap! {
             "hello" => 1,
             "world" => 2,
             "name's" => 3,
@@ -122,7 +122,7 @@ mod lockless_test {
 
     #[test]
     fn debug_str() {
-        let table = lockless::AsLockHandle::<i32, i32>::default();
+        let table = unsync::AsLockHandle::<i32, i32>::default();
         {
             table.write().insert(12, -1);
         }

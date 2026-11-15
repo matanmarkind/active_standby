@@ -1,6 +1,6 @@
 use super::*;
 
-mod lockless_test {
+mod unsync_test {
     use super::*;
     use crate::assert_tables_eq;
     use maplit::*;
@@ -12,7 +12,7 @@ mod lockless_test {
             "world",
         };
 
-        let table = lockless::AsLockHandle::<&str>::default();
+        let table = unsync::AsLockHandle::<&str>::default();
         {
             let mut wg = table.write();
             wg.insert("hello");
@@ -24,7 +24,7 @@ mod lockless_test {
 
     #[test]
     fn clear() {
-        let table = lockless::AsLockHandle::<&str>::default();
+        let table = unsync::AsLockHandle::<&str>::default();
         {
             let mut wg = table.write();
             wg.insert("hello");
@@ -42,7 +42,7 @@ mod lockless_test {
         let expected = btreeset! {
             "hello",
         };
-        let table = lockless::AsLockHandle::<&str>::default();
+        let table = unsync::AsLockHandle::<&str>::default();
         {
             let mut wg = table.write();
             wg.insert("hello");
@@ -65,7 +65,7 @@ mod lockless_test {
             "joe",
         };
 
-        let table = lockless::AsLockHandle::<&str>::default();
+        let table = unsync::AsLockHandle::<&str>::default();
         {
             let map1 = btreeset! {
                 "hello",
@@ -85,7 +85,7 @@ mod lockless_test {
 
     #[test]
     fn retain() {
-        let table = lockless::AsLockHandle::new(btreeset! {
+        let table = unsync::AsLockHandle::new(btreeset! {
             "hello",
             "world",
             "name's",
@@ -102,7 +102,7 @@ mod lockless_test {
 
     #[test]
     fn debug_str() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
         {
             table.write().insert(12);
         }

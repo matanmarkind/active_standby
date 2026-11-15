@@ -17,31 +17,35 @@ There are 2 ways to use this crate:
    having to provide a mutator function.
 
 There are 2 flavors/modules:
-1. Lockless - the performance variant. This centers around the `AsLockHandle`,
+1. Unsync - the performance variant. This centers around the `AsLockHandle`,
    which is conceptually similar to `Arc<RwLock>`, but requires a separate
-   `AsLockHandle` per thread/task (it is `Send` but not `Sync`), and reads are
-   not reentrant. In exchange, readers share no writable memory, so read
+   `AsLockHandle` per thread/task (it is `Send` but not `Sync`, hence the name),
+   and reads are not reentrant. In exchange, readers share no writable memory, so read
    throughput scales with the number of cores.
 2. Sync - the convenience variant. This centers around using an `AsLock`, which
    is `Sync` and is meant to feel like a `RwLock`: put it in an `Arc` (or a
    `static`) and call `read()` from anywhere. Use this when you can't pass a
-   handle to each thread/task. Like lockless, reads never block on a writer.
+   handle to each thread/task. Like unsync, reads never block on a writer.
    Readers announce themselves on a per-thread, cache padded shard of the
    reader count (one shard per core by default, see `AsLock::with_shards`), so
    concurrent readers rarely touch the same cache line and reads scale with the
    number of cores. Taking and dropping a read guard still each cost an atomic
-   read-modify-write, which lockless reads avoid. You still cannot gain direct
+   read-modify-write, which unsync reads avoid. You still cannot gain direct
    write access to the underlying table due to the need to keep them identical.
 
+Before 3.0.0, unsync was named lockless. Both flavors' reads are lock free,
+so they are now named by how they are shared.
+
 The benchmarks show the difference (16-core x86_64, criterion estimates from
-one run, see `benches/records/bench-3_0_0.txt`). Results vary between runs on
+one run, see `benches/records/bench-3_0_0.txt`, where unsync is still called
+lockless). Results vary between runs on
 this machine, often by 10-30% and more with 14 readers, so only large
 differences are meaningful.
 
 `rguard_uncontended/*`: time to take a read guard with no other threads using
 the lock. This is the baseline cost of a read:
 
-| lockless | sync   | `parking_lot::RwLock` |
+| unsync | sync   | `parking_lot::RwLock` |
 |----------|--------|-----------------------|
 | 5.6 ns   | 9.6 ns | 12 ns                 |
 
@@ -50,7 +54,7 @@ The rest run N background threads reading nonstop.
 `rguard_no_writer/*`: time to take a read guard while nothing writes, which
 shows how reads scale with concurrent readers:
 
-| N readers | lockless | sync   | `parking_lot::RwLock` |
+| N readers | unsync | sync   | `parking_lot::RwLock` |
 |-----------|----------|--------|-----------------------|
 | 1         | 5.8 ns   | 9.9 ns | 45 ns                 |
 | 6         | 8.1 ns   | 14 ns  | 1.4 µs                |
@@ -58,7 +62,7 @@ shows how reads scale with concurrent readers:
 
 `rguard/*`: time to take a read guard, with 1 more thread writing nonstop:
 
-| N readers | lockless | sync       | `parking_lot::RwLock` |
+| N readers | unsync | sync       | `parking_lot::RwLock` |
 |-----------|----------|------------|-----------------------|
 | 1         | 18 ns    | 138 ns     | 727 ns                |
 | 6         | 13 ns    | 71 ns      | 1.4 µs                |
@@ -70,16 +74,16 @@ results depend on where the OS places threads.
 
 `wguard/*`: time to take a write guard and apply an update (single writer):
 
-| N readers | lockless | sync   | `parking_lot::RwLock` |
+| N readers | unsync | sync   | `parking_lot::RwLock` |
 |-----------|----------|--------|-----------------------|
 | 1         | 247 ns   | 131 ns | 33 ns                 |
 | 6         | 1.3 µs   | 357 ns | 487 ns                |
 | 14        | 3.8 µs   | 1.1 µs | 3.8 µs                |
 
-With nothing writing, lockless and sync reads stay within about 2x of their
+With nothing writing, unsync and sync reads stay within about 2x of their
 uncontended cost as readers are added, since readers rarely share a cache
 line, while a plain `RwLock`'s readers all contend on one lock word: from 45 ns
-with 1 background reader to 2.6 µs with 14. With a writer, lockless reads stay
+with 1 background reader to 2.6 µs with 14. With a writer, unsync reads stay
 flat. Sync reads cost more, since every swap moves readers to the other table,
 whose cache lines the writer has just used, but they never wait on the writer.
 N = 1 is the slowest for sync because with only 1 reader in its way the writer
@@ -99,7 +103,7 @@ The cost of minimizing contention is:
 ### Example
 Example of the 3 usage patterns: build your own wrapper, use prebuilt
 collections, and use the primitives. Each of these can be done with both sync
-and lockless.
+and unsync.
 ```rust
 use std::thread::sleep;
 use std::time::Duration;
@@ -111,7 +115,7 @@ use std::sync::Arc;
 mod wrapper {
     use active_standby::UpdateTables;
 
-    active_standby::generate_lockless_aslockhandle!(i32);
+    active_standby::generate_unsync_aslockhandle!(i32);
 
     struct AddOne {}
 

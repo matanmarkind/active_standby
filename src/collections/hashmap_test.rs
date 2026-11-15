@@ -1,6 +1,6 @@
 use super::*;
 
-mod lockless_test {
+mod unsync_test {
     use super::*;
     use crate::assert_tables_eq;
     use maplit::*;
@@ -13,7 +13,7 @@ mod lockless_test {
             "world" => 2,
         };
 
-        let table = lockless::AsLockHandle::default();
+        let table = unsync::AsLockHandle::default();
         {
             let mut wg = table.write();
             wg.insert("hello", 1);
@@ -25,7 +25,7 @@ mod lockless_test {
 
     #[test]
     fn clear() {
-        let table = lockless::AsLockHandle::new(hashmap! {
+        let table = unsync::AsLockHandle::new(hashmap! {
             "hello" => 1,
             "world" => 2,
         });
@@ -38,7 +38,7 @@ mod lockless_test {
 
     #[test]
     fn remove() {
-        let table = lockless::AsLockHandle::new(hashmap! {
+        let table = unsync::AsLockHandle::new(hashmap! {
             "hello" => 1,
             "world"=> 2,
         });
@@ -53,7 +53,7 @@ mod lockless_test {
 
     #[test]
     fn remove_entry() {
-        let table = lockless::AsLockHandle::new(hashmap! {
+        let table = unsync::AsLockHandle::new(hashmap! {
             "hello" => 1,
             "world"=> 2,
         });
@@ -68,7 +68,7 @@ mod lockless_test {
 
     #[test]
     fn shrink_to_fit_and_reserve() {
-        let table = lockless::AsLockHandle::new(hashmap! {
+        let table = unsync::AsLockHandle::new(hashmap! {
             "hello" => 1,
             "world"=> 2,
         });
@@ -94,7 +94,7 @@ mod lockless_test {
             "world" => 0,
             "my" => 2
         };
-        let table = lockless::AsLockHandle::default();
+        let table = unsync::AsLockHandle::default();
         {
             let mut wg = table.write();
             wg.insert("hello", 1);
@@ -116,7 +116,7 @@ mod lockless_test {
             "world" => 1,
         };
 
-        let table = lockless::AsLockHandle::new(expected.clone());
+        let table = unsync::AsLockHandle::new(expected.clone());
         assert_eq!(
             table
                 .write()
@@ -132,7 +132,7 @@ mod lockless_test {
 
     #[test]
     fn debug_str() {
-        let table = lockless::AsLockHandle::default();
+        let table = unsync::AsLockHandle::default();
         {
             let mut wg = table.write();
             wg.insert(12, -1);

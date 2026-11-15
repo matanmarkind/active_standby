@@ -1,6 +1,6 @@
 use super::*;
 
-mod lockless_test {
+mod unsync_test {
     use super::*;
     use crate::assert_tables_eq;
     use maplit::*;
@@ -13,14 +13,14 @@ mod lockless_test {
             "world",
         };
 
-        let table = lockless::AsLockHandle::new(expected.clone());
+        let table = unsync::AsLockHandle::new(expected.clone());
         table.write().replace("world");
         assert_tables_eq!(table, expected);
     }
 
     #[test]
     fn clear() {
-        let table = lockless::AsLockHandle::new(hashset! {
+        let table = unsync::AsLockHandle::new(hashset! {
             "hello" ,
             "world",
         });
@@ -37,7 +37,7 @@ mod lockless_test {
             "hello",
         };
 
-        let table = lockless::AsLockHandle::<&str>::new(std::collections::HashSet::new());
+        let table = unsync::AsLockHandle::<&str>::new(std::collections::HashSet::new());
         {
             let mut wg = table.write();
             wg.insert("hello");
@@ -53,7 +53,7 @@ mod lockless_test {
 
     #[test]
     fn shrink_to_fit_and_reserve() {
-        let table = lockless::AsLockHandle::<&str>::from_identical(
+        let table = unsync::AsLockHandle::<&str>::from_identical(
             std::collections::HashSet::new(),
             std::collections::HashSet::new(),
         );
@@ -76,7 +76,7 @@ mod lockless_test {
 
     #[test]
     fn retain() {
-        let table = lockless::AsLockHandle::new(hashset! {
+        let table = unsync::AsLockHandle::new(hashset! {
             "hello",
             "world",
             "my",
@@ -103,7 +103,7 @@ mod lockless_test {
             "world",
         };
 
-        let table = lockless::AsLockHandle::new(expected.clone());
+        let table = unsync::AsLockHandle::new(expected.clone());
         assert_eq!(
             table
                 .write()
@@ -119,7 +119,7 @@ mod lockless_test {
 
     #[test]
     fn debug_str() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
         table.write().insert(12);
 
         assert_eq!(format!("{table:?}"), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12} }");

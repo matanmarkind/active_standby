@@ -21,7 +21,7 @@
                 }
             },
             "args": [
-                "lockless::aslockhandle::test::debug_str"
+                "unsync::aslockhandle::test::debug_str"
             ],
             "cwd": "${workspaceFolder}"
         },

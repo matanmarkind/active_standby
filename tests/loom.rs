@@ -6,8 +6,8 @@
 #[cfg(loom)]
 #[cfg(test)]
 mod loom_tests {
-    use active_standby::lockless::AsLockHandle;
     use active_standby::sync::AsLock;
+    use active_standby::unsync::AsLockHandle;
     use active_standby::UpdateTables;
     use loom::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
     use loom::thread;
@@ -47,11 +47,11 @@ mod loom_tests {
     }
 
     #[test]
-    fn lockless_multi_thread() {
+    fn unsync_multi_thread() {
         // The condvars force one specific order: the reader takes a guard while
         // the writer holds its write guard, then the writer keeps writing while
         // the reader holds on. Loom doesn't need them (see
-        // `lockless_concurrent_reads_and_writes`, which lets threads race).
+        // `unsync_concurrent_reads_and_writes`, which lets threads race).
         // Without them, loom would also explore orders where these assertions
         // don't hold.
         loom::model(|| {
@@ -172,9 +172,9 @@ mod loom_tests {
     }
 
     // Like `sync_multi_thread`: reads race the writer, instead of being
-    // sequenced with condvars as in `lockless_multi_thread`.
+    // sequenced with condvars as in `unsync_multi_thread`.
     #[test]
-    fn lockless_concurrent_reads_and_writes() {
+    fn unsync_concurrent_reads_and_writes() {
         bounded_model(|| {
             let table = AsLockHandle::<i32>::from_identical(1, 1);
             table.write().update_tables(AddOne {});
@@ -239,7 +239,7 @@ mod loom_tests {
 
     // As `sync_write_waits_for_reader`.
     #[test]
-    fn lockless_write_waits_for_reader() {
+    fn unsync_write_waits_for_reader() {
         bounded_model(|| {
             let table = AsLockHandle::<i32>::from_identical(1, 1);
             let rg = table.read();

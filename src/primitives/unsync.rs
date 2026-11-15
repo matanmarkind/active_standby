@@ -1,4 +1,4 @@
-/// This contains the primitives for building the lockless interface for
+/// This contains the primitives for building the unsync interface for
 /// `active_standby`. The public interface is made up of:
 /// - `AsLockHandle` - analagous to Arc<RwLock>.
 /// - `AsLockWriteGuard` - analagous to `RwLockAsLockWriteGuard`.
@@ -629,5 +629,5 @@ where
 }
 
 #[cfg(test)]
-#[path = "lockless_test.rs"]
+#[path = "unsync_test.rs"]
 mod test;

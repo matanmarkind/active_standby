@@ -2,7 +2,7 @@
 /// invocations in `tests/tests_script.sh`)
 ///
 ///     $ cargo bench                    # everything
-///     $ cargo bench -- rguard/lockless # filter by regex on the benchmark id
+///     $ cargo bench -- rguard/unsync # filter by regex on the benchmark id
 ///
 /// See the comment above `contention` for what each benchmark measures.
 ///
@@ -40,8 +40,8 @@ impl UpdateTables<'_, i32, ()> for SetZero {
     }
 }
 
-pub mod lockless {
-    active_standby::generate_lockless_aslockhandle!(i32);
+pub mod unsync {
+    active_standby::generate_unsync_aslockhandle!(i32);
 
     impl AsLockWriteGuard<'_> {
         pub fn add_one(&mut self) {
@@ -105,12 +105,12 @@ impl Drop for Background {
     }
 }
 
-// Each benchmark compares lockless v. sync v. a plain `parking_lot::RwLock`.
+// Each benchmark compares unsync v. sync v. a plain `parking_lot::RwLock`.
 //
 // - `rguard_uncontended/{variant}`: time to take a read guard with no other
 //   threads using the lock: no background readers and no writer. This is the
 //   baseline cost of a read, e.g. if only 1 thread ever reads. Each iteration
-//   takes and drops a guard. Lockless takes it with a load, a store, a `SeqCst`
+//   takes and drops a guard. Unsync takes it with a load, a store, a `SeqCst`
 //   fence (`mfence` on x86) and a load, and drops it with a load and a store.
 //   Sync looks up its thread's shard, then takes it with a load, an atomic RMW
 //   and a load, and drops it with another RMW. A plain RwLock takes it with a
@@ -120,19 +120,19 @@ impl Drop for Background {
 // {1, 6, 14}. Benchmark ids are `{op}/{variant}/{N}`.
 //
 // - `rguard_no_writer/{variant}/{N}`: time to take a read guard while nothing
-//   writes. This shows how reads scale with concurrent readers alone. Lockless
+//   writes. This shows how reads scale with concurrent readers alone. Unsync
 //   readers share nothing writable. Sync readers each do their RMWs on their
 //   own cache padded shard, so they rarely share a cache line. A plain RwLock
 //   has every reader do its RMWs on the same lock word.
 //
 // - `rguard/{variant}/{N}`: time to take a read guard, while 1 more background
 //   thread writes nonstop. This is the workload active_standby exists for.
-//   Lockless readers only write their own epoch counter, so they share nothing
+//   Unsync readers only write their own epoch counter, so they share nothing
 //   writable and reads stay flat as N grows. Sync readers do an atomic RMW on
 //   a per-thread, cache padded shard of the reader count, so they rarely share
 //   a cache line, but pay for the RMW. A plain RwLock has every reader do an
 //   atomic RMW on the same lock word, so that cache line bounces between cores.
-//   Neither lockless nor sync reads ever block on the writer, which a plain
+//   Neither unsync nor sync reads ever block on the writer, which a plain
 //   RwLock's do.
 //
 //   N = 1 is an unusual case: with only 1 reader in its way, the writer
@@ -144,7 +144,7 @@ impl Drop for Background {
 //   `rguard_uncontended`.
 // - `wguard/{variant}/{N}`: time to take a write guard and apply an update; the
 //   bench thread is the only writer. This shows the cost of each design: the
-//   lockless writer waits for every reader to leave the old table, sync only
+//   unsync writer waits for every reader to leave the old table, sync only
 //   waits for readers still on the standby table, and a plain RwLock waits for
 //   all readers.
 //
@@ -178,7 +178,7 @@ fn contention<H: Send + 'static>(
     op: Op,
     variant: &str,
     num_readers: u32,
-    // Called once per thread, since lockless needs a handle per thread.
+    // Called once per thread, since unsync needs a handle per thread.
     make_handle: impl Fn() -> H,
     read: fn(&H) -> i32,
     write: fn(&H),
@@ -214,12 +214,12 @@ fn contention<H: Send + 'static>(
     drop(bg);
 }
 
-fn lockless(c: &mut Criterion, op: Op, num_readers: u32) {
-    let table = lockless::AsLockHandle::new(1);
+fn unsync(c: &mut Criterion, op: Op, num_readers: u32) {
+    let table = unsync::AsLockHandle::new(1);
     contention(
         c,
         op,
-        "lockless",
+        "unsync",
         num_readers,
         || table.clone(),
         |h| *h.read(),
@@ -254,11 +254,11 @@ fn rwlock(c: &mut Criterion, op: Op, num_readers: u32) {
 }
 
 fn benchmarks(c: &mut Criterion) {
-    for variant in [lockless, sync, rwlock] {
+    for variant in [unsync, sync, rwlock] {
         variant(c, Op::ReadUncontended, 0);
     }
     for op in [Op::ReadNoWriter, Op::Read, Op::Write] {
-        for variant in [lockless, sync, rwlock] {
+        for variant in [unsync, sync, rwlock] {
             for n in NUM_READERS {
                 variant(c, op, n);
             }

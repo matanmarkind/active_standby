@@ -87,7 +87,7 @@ impl<T> Table<T> {
 
 /// Struct for holding tables that can be interacted with like an `RwLock`,
 /// including being shared across threads/tasks via Arc (as opposed to the
-/// lockless version which requires independent copies per thread/task).
+/// unsync version which requires independent copies per thread/task).
 ///
 /// Readers announce themselves on one of several cache padded counters
 /// (shards), picked per thread, instead of on a single shared lock word. This
@@ -125,7 +125,7 @@ pub struct AsLock<T> {
     _send_sync_like_rwlock: PhantomData<std::sync::RwLock<T>>,
 }
 
-/// Guard used for reading the active table. Like the lockless read guard, this
+/// Guard used for reading the active table. Like the unsync read guard, this
 /// is `Send` and `Sync` when `T: Sync`, so it may be dropped on a different
 /// thread than the one that created it. Note that holding a read guard across
 /// an `.await` (or for a long time in general) blocks the writer from taking
@@ -258,7 +258,7 @@ impl<T> AsLock<T> {
             // table), having already seen our counter at 0.
             //
             // So this is one half of a handshake with the writer, the same as
-            // lockless's (see `lockless::Reader::read`). Each side stores one
+            // unsync's (see `unsync::Reader::read`). Each side stores one
             // location and then loads the other's: we increment our counter
             // then reload `active_table`; the writer swaps `active_table` (when
             // the last write guard is dropped) then loads the counters (in the
@@ -277,7 +277,7 @@ impl<T> AsLock<T> {
             //
             // TODO: Once loom models SeqCst accesses
             // (https://github.com/tokio-rs/loom/issues/180), switch both
-            // halves of this handshake, and lockless's, to SeqCst accesses and
+            // halves of this handshake, and unsync's, to SeqCst accesses and
             // drop the fences. Measure `rguard_uncontended/sync` before and
             // after: the fence cost about 3 ns per read here (11 -> 14 ns),
             // within this machine's noise for contended reads.

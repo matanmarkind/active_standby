@@ -3,7 +3,7 @@ use crate::UpdateTables;
 use std::ops::RangeBounds;
 
 // Define the functions that the active_standby vector will have. Note that we
-// only do this once, since both lockless & sync use the same UpdateTables
+// only do this once, since both unsync & sync use the same UpdateTables
 // trait.
 
 struct Push<T> {
@@ -172,11 +172,11 @@ where
 }
 
 /// Implementation of Vec for use in the `active_standby` model.
-/// `lockless::AsLockHandle<T>`, should function similarly to
+/// `unsync::AsLockHandle<T>`, should function similarly to
 /// `Arc<RwLock<Vec<T>>>`.
-pub mod lockless {
+pub mod unsync {
     use super::*;
-    crate::generate_lockless_aslockhandle!(Vec<T>);
+    crate::generate_unsync_aslockhandle!(Vec<T>);
 
     impl<T> AsLockWriteGuard<'_, T>
     where

@@ -75,11 +75,11 @@ impl<'a, T> UpdateTables<'a, HashSet<T>, std::collections::hash_set::Drain<'a, T
 }
 
 /// Implementation of `HashSet` for use in the `active_standby` model.
-/// `lockless::AsLockHandle<T>`, should function similarly to
+/// `unsync::AsLockHandle<T>`, should function similarly to
 /// `Arc<RwLock<HashSet<T>>>`.
-pub mod lockless {
+pub mod unsync {
     use super::*;
-    crate::generate_lockless_aslockhandle!(HashSet<T>);
+    crate::generate_unsync_aslockhandle!(HashSet<T>);
 
     impl<'a, T> AsLockWriteGuard<'_, T>
     where

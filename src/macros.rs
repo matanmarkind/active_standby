@@ -22,9 +22,9 @@
 ///
 // TODO: Is there some way to get all of the mutable methods of Table and
 // automatically generate `UpdateTables` wrappers for them?
-/// Generates a `lockless::AsLockHandle` for the type passed in.
+/// Generates an `unsync::AsLockHandle` for the type passed in.
 #[macro_export]
-macro_rules! generate_lockless_aslockhandle {
+macro_rules! generate_unsync_aslockhandle {
     ( $Table:ident
         // Table might be a template type.
         $(<
@@ -37,7 +37,7 @@ macro_rules! generate_lockless_aslockhandle {
         // a type alias, clients would be blocked from creating impl blocks
         // outside of the active_standby crate.
         pub struct AsLockWriteGuard<'w, $($($Inner),*)?> {
-            guard: $crate::lockless::AsLockWriteGuard<'w, $Table $(< $($Inner),* >)?>,
+            guard: $crate::unsync::AsLockWriteGuard<'w, $Table $(< $($Inner),* >)?>,
         }
 
         // Allow the user to `update_tables` directly in case there is an interface missing.
@@ -77,7 +77,7 @@ macro_rules! generate_lockless_aslockhandle {
         }
 
         type AsLockHandleAlias$(< $($Inner),* >)? =
-            $crate::lockless::AsLockHandle<$Table $(< $($Inner),* >)? >;
+            $crate::unsync::AsLockHandle<$Table $(< $($Inner),* >)? >;
 
         // AsLockHandle needs to be a new struct, because we need to "override"
         // the inner call to 'write' so that it will produce the new AsLockWriteGuard
@@ -146,6 +146,16 @@ macro_rules! generate_lockless_aslockhandle {
             }
         }
     }
+}
+
+/// Renamed to `generate_unsync_aslockhandle` in 3.0.0, along with the
+/// `lockless` module (now `unsync`).
+#[deprecated(since = "3.0.0", note = "renamed to `generate_unsync_aslockhandle`")]
+#[macro_export]
+macro_rules! generate_lockless_aslockhandle {
+    ($($tokens:tt)*) => {
+        $crate::generate_unsync_aslockhandle!($($tokens)*);
+    };
 }
 
 /// These macros automatically generates an easy to use interface for

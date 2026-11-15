@@ -1,12 +1,12 @@
 use super::*;
 
-mod lockless_test {
+mod unsync_test {
     use super::*;
     use crate::assert_tables_eq;
 
     #[test]
     fn push() {
-        let lock1 = lockless::AsLockHandle::<i32>::default();
+        let lock1 = unsync::AsLockHandle::<i32>::default();
         let lock2 = lock1.clone();
         assert_eq!(lock1.read().len(), 0);
 
@@ -23,7 +23,7 @@ mod lockless_test {
 
     #[test]
     fn clear() {
-        let aslock = lockless::AsLockHandle::<i32>::default();
+        let aslock = unsync::AsLockHandle::<i32>::default();
         assert_eq!(aslock.read().len(), 0);
 
         {
@@ -43,7 +43,7 @@ mod lockless_test {
 
     #[test]
     fn pop() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
         {
             let mut wg = table.write();
             wg.push(2);
@@ -58,7 +58,7 @@ mod lockless_test {
 
     #[test]
     fn append() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
         let mut other = vec![1, 2, 3];
         table.write().append(&mut other);
         assert_eq!(other, [] as [i32; 0]);
@@ -67,21 +67,21 @@ mod lockless_test {
 
     #[test]
     fn indirect_type() {
-        let table = lockless::AsLockHandle::<Box<i32>>::default();
+        let table = unsync::AsLockHandle::<Box<i32>>::default();
         table.write().push(Box::new(2));
         assert_tables_eq!(table, vec![Box::new(2)]);
     }
 
     #[test]
     fn reverse() {
-        let table = lockless::AsLockHandle::new(vec![1, 2, 3]);
+        let table = unsync::AsLockHandle::new(vec![1, 2, 3]);
         table.write().reverse();
         assert_tables_eq!(table, vec![3, 2, 1]);
     }
 
     #[test]
     fn reserve() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
         table.write().reserve(123);
 
         assert!(table.read().capacity() >= 123);
@@ -91,7 +91,7 @@ mod lockless_test {
 
     #[test]
     fn reserve_exact() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
         table.write().reserve_exact(123);
 
         assert_eq!(table.read().capacity(), 123);
@@ -101,7 +101,7 @@ mod lockless_test {
 
     // #[test]
     // fn try_reserve() {
-    //     let table = lockless::AsLockHandle::<i32>::default();
+    //     let table = unsync::AsLockHandle::<i32>::default();
     //     assert!(table.write().try_reserve(123).is_ok());
 
     //     assert!(table.read().capacity() >= 123);
@@ -111,7 +111,7 @@ mod lockless_test {
 
     // #[test]
     // fn try_reserve_exact() {
-    //     let table = lockless::AsLockHandle::<i32>::default();
+    //     let table = unsync::AsLockHandle::<i32>::default();
     //     assert!(table.write().try_reserve_exact(123).is_ok());
 
     //     assert_eq!(table.read().capacity(), 123);
@@ -121,7 +121,7 @@ mod lockless_test {
 
     #[test]
     fn shrink_to_fit() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
 
         {
             let mut wg = table.write();
@@ -138,7 +138,7 @@ mod lockless_test {
 
     #[test]
     fn shrink_to() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
 
         {
             let mut wg = table.write();
@@ -155,7 +155,7 @@ mod lockless_test {
 
     #[test]
     fn truncate() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
 
         {
             let mut wg = table.write();
@@ -170,7 +170,7 @@ mod lockless_test {
 
     #[test]
     fn swap_remove() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
 
         {
             let mut wg = table.write();
@@ -185,7 +185,7 @@ mod lockless_test {
 
     #[test]
     fn remove() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
 
         {
             let mut wg = table.write();
@@ -200,14 +200,14 @@ mod lockless_test {
 
     #[test]
     fn extend_from_within() {
-        let table = lockless::AsLockHandle::<i32>::new(vec![1, 2, 3]);
+        let table = unsync::AsLockHandle::<i32>::new(vec![1, 2, 3]);
         table.write().extend_from_within(1..);
         assert_tables_eq!(table, vec![1, 2, 3, 2, 3]);
     }
 
     #[test]
     fn insert() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
         let table2 = table.clone();
 
         {
@@ -225,7 +225,7 @@ mod lockless_test {
 
     #[test]
     fn retain() {
-        let table = lockless::AsLockHandle::<i32>::default();
+        let table = unsync::AsLockHandle::<i32>::default();
 
         {
             let mut wg = table.write();
@@ -240,7 +240,7 @@ mod lockless_test {
 
     #[test]
     fn resize_with() {
-        let table = lockless::AsLockHandle::<i32>::new(vec![1, 2]);
+        let table = unsync::AsLockHandle::<i32>::new(vec![1, 2]);
         let mut i = 2;
         table.write().resize_with(4, move || {
             i += 1;
@@ -251,49 +251,49 @@ mod lockless_test {
 
     #[test]
     fn sort_by() {
-        let table = lockless::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
+        let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn sort() {
-        let table = lockless::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
+        let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort();
         assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn sort_unstable() {
-        let table = lockless::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
+        let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort_unstable();
         assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn dedup() {
-        let table = lockless::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
+        let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup();
         assert_tables_eq!(table, vec![1, 2, 3, 2]);
     }
 
     #[test]
     fn dedup_by_key() {
-        let table = lockless::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
+        let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup_by_key(|a| *a);
         assert_tables_eq!(table, vec![1, 2, 3, 2]);
     }
 
     #[test]
     fn dedup_by() {
-        let table = lockless::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
+        let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup_by(|a, b| a == b);
         assert_tables_eq!(table, vec![1, 2, 3, 2]);
     }
 
     #[test]
     fn drain() {
-        let table = lockless::AsLockHandle::<i32>::new(vec![]);
+        let table = unsync::AsLockHandle::<i32>::new(vec![]);
 
         {
             let mut wg = table.write();
@@ -308,7 +308,7 @@ mod lockless_test {
 
     #[test]
     fn lifetimes() {
-        let table = lockless::AsLockHandle::<i32>::from_identical(vec![], vec![]);
+        let table = unsync::AsLockHandle::<i32>::from_identical(vec![], vec![]);
 
         {
             let mut wg = table.write();
@@ -329,7 +329,7 @@ mod lockless_test {
 
     #[test]
     fn debug_str() {
-        let table = super::lockless::AsLockHandle::<i32>::default();
+        let table = super::unsync::AsLockHandle::<i32>::default();
         {
             table.write().push(12);
         }
@@ -344,7 +344,7 @@ mod lockless_test {
 
     #[test]
     fn update_tables_raw() {
-        let table = super::lockless::AsLockHandle::<i32>::default();
+        let table = super::unsync::AsLockHandle::<i32>::default();
         {
             table.write().update_tables(Push { value: 1 });
             table.write().update_tables(Push { value: 2 });
@@ -450,7 +450,7 @@ mod sync_test {
 
     #[test]
     fn reverse() {
-        let table = lockless::AsLockHandle::new(vec![1, 2, 3]);
+        let table = unsync::AsLockHandle::new(vec![1, 2, 3]);
         table.write().reverse();
         assert_tables_eq!(table, vec![3, 2, 1]);
     }

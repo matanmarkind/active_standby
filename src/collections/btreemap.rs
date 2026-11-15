@@ -59,11 +59,11 @@ where
 }
 
 /// Implementation of `BtreeeMap` for use in the `active_standby` model.
-/// `lockless::AsLockHandle<K, V>`, should function similarly to
+/// `unsync::AsLockHandle<K, V>`, should function similarly to
 /// `Arc<RwLock<BTreeMap<K, V>>>`.
-pub mod lockless {
+pub mod unsync {
     use super::*;
-    crate::generate_lockless_aslockhandle!(BTreeMap<K, V>);
+    crate::generate_unsync_aslockhandle!(BTreeMap<K, V>);
 
     impl<K, V> AsLockWriteGuard<'_, K, V>
     where

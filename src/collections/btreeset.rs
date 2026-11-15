@@ -71,11 +71,11 @@ where
 }
 
 /// Implementation of `BTreeSet` for use in the `active_standby` model.
-/// `lockless::AsLockHandle<T>`, should function similarly to
+/// `unsync::AsLockHandle<T>`, should function similarly to
 /// `Arc<RwLock<BTreeSet<T>>>`.
-pub mod lockless {
+pub mod unsync {
     use super::*;
-    crate::generate_lockless_aslockhandle!(BTreeSet<T>);
+    crate::generate_unsync_aslockhandle!(BTreeSet<T>);
 
     impl<T> AsLockWriteGuard<'_, T>
     where
