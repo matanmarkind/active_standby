@@ -101,17 +101,43 @@ impl Drop for Background {
     }
 }
 
-// Every benchmark uses the same setup: N background threads reading nonstop,
-// N in {1, 6, 14}. Each compares lockless v. sync v. a plain
-// `parking_lot::RwLock`. Benchmark ids are `{op}/{variant}/{N}`.
+// Each benchmark compares lockless v. sync v. a plain `parking_lot::RwLock`.
+//
+// - `rguard_uncontended/{variant}`: time to take a read guard with no other
+//   threads using the lock: no background readers and no writer. This is the
+//   baseline cost of a read, e.g. if only 1 thread ever reads. Each iteration
+//   takes and drops a guard. Lockless takes it with a load, a store, a `SeqCst`
+//   fence (`mfence` on x86) and a load, and drops it with a load and a store.
+//   Sync looks up its thread's shard, then takes it with a load, an atomic RMW
+//   and a load, and drops it with another RMW. A plain RwLock takes it with a
+//   CAS and drops it with an RMW.
+//
+// The rest use the same setup: N background threads reading nonstop, N in
+// {1, 6, 14}. Benchmark ids are `{op}/{variant}/{N}`.
+//
+// - `rguard_no_writer/{variant}/{N}`: time to take a read guard while nothing
+//   writes. This shows how reads scale with concurrent readers alone. Lockless
+//   readers share nothing writable. Sync readers each do their RMWs on their
+//   own cache padded shard, so they rarely share a cache line. A plain RwLock
+//   has every reader do its RMWs on the same lock word.
 //
 // - `rguard/{variant}/{N}`: time to take a read guard, while 1 more background
 //   thread writes nonstop. This is the workload active_standby exists for.
 //   Lockless readers only write their own epoch counter, so they share nothing
-//   writable and reads stay flat as N grows. Sync (and a plain RwLock) has
-//   every reader do an atomic RMW on the same lock word, so that cache line
-//   bounces between cores. Sync reads never block on the writer though, which
-//   a plain RwLock does.
+//   writable and reads stay flat as N grows. Sync readers do an atomic RMW on
+//   a per-thread, cache padded shard of the reader count, so they rarely share
+//   a cache line, but pay for the RMW. A plain RwLock has every reader do an
+//   atomic RMW on the same lock word, so that cache line bounces between cores.
+//   Neither lockless nor sync reads ever block on the writer, which a plain
+//   RwLock's do.
+//
+//   N = 1 is an unusual case: with only 1 reader in its way, the writer
+//   rarely waits and swaps the tables as fast as it can (every few hundred
+//   ns), while real read-heavy workloads write rarely. Each swap invalidates
+//   the active table pointer in every reader's cache, so reads here can be
+//   slower than with more readers, who slow the writer down. Read it as "reads
+//   under very frequent writes", not as the cost of a lone reader; that is
+//   `rguard_uncontended`.
 // - `wguard/{variant}/{N}`: time to take a write guard and apply an update; the
 //   bench thread is the only writer. This shows the cost of each design: the
 //   lockless writer waits for every reader to leave the old table, sync only
@@ -123,6 +149,8 @@ const NUM_READERS: [u32; 3] = [1, 6, 14];
 
 #[derive(Clone, Copy)]
 enum Op {
+    ReadUncontended,
+    ReadNoWriter,
     Read,
     Write,
 }
@@ -130,6 +158,8 @@ enum Op {
 impl Op {
     fn group_name(self) -> &'static str {
         match self {
+            Op::ReadUncontended => "rguard_uncontended",
+            Op::ReadNoWriter => "rguard_no_writer",
             Op::Read => "rguard",
             Op::Write => "wguard",
         }
@@ -159,6 +189,7 @@ fn contention<H: Send + 'static>(
 
     let h = make_handle();
     let routine: Box<dyn FnMut(&mut Bencher)> = match op {
+        Op::ReadUncontended | Op::ReadNoWriter => Box::new(|b| b.iter(|| assert_gt!(read(&h), 0))),
         Op::Read => {
             let w = make_handle();
             bg.spawn(move || write(&w));
@@ -167,8 +198,14 @@ fn contention<H: Send + 'static>(
         Op::Write => Box::new(|b| b.iter(|| write(&h))),
     };
 
-    c.benchmark_group(op.group_name())
-        .bench_function(BenchmarkId::new(variant, num_readers), routine);
+    let mut group = c.benchmark_group(op.group_name());
+    match op {
+        Op::ReadUncontended => group.bench_function(variant, routine),
+        Op::ReadNoWriter | Op::Read | Op::Write => {
+            group.bench_function(BenchmarkId::new(variant, num_readers), routine)
+        }
+    };
+    drop(group);
     // Stop and join the background threads before the next benchmark starts.
     drop(bg);
 }
@@ -213,7 +250,10 @@ fn rwlock(c: &mut Criterion, op: Op, num_readers: u32) {
 }
 
 fn benchmarks(c: &mut Criterion) {
-    for op in [Op::Read, Op::Write] {
+    for variant in [lockless, sync, rwlock] {
+        variant(c, Op::ReadUncontended, 0);
+    }
+    for op in [Op::ReadNoWriter, Op::Read, Op::Write] {
         for variant in [lockless, sync, rwlock] {
             for n in NUM_READERS {
                 variant(c, op, n);
