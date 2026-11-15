@@ -19,6 +19,14 @@ const FALLBACK_NUM_SHARDS: usize = 8;
 const MAX_NUM_SHARDS: usize = NUM_THREAD_INDICES;
 const _: () = assert!(MAX_NUM_SHARDS.is_power_of_two());
 
+/// Most read guards a single shard counts before `read` panics. If a count
+/// wrapped to 0, the writer would mutate a table under live read guards. Only
+/// leaked guards (`mem::forget`) can get near this: on 32-bit targets, leaking
+/// 2^32 of them takes about a minute. The half of the range above the limit
+/// absorbs increments from other threads racing to the same check, so the
+/// count can never wrap.
+const MAX_READERS_PER_SHARD: usize = usize::MAX / 2;
+
 /// Pads and aligns a value to the size of a cache line, so that two values
 /// never share one. Without this, reader counters for different shards would
 /// sit next to each other in memory, and threads updating "their own" counter
@@ -162,6 +170,16 @@ fn normalize_num_shards(num_shards: usize) -> usize {
     num_shards.clamp(1, MAX_NUM_SHARDS).next_power_of_two()
 }
 
+/// Undo the increment that took `counter` past `MAX_READERS_PER_SHARD`, then
+/// panic. Undoing it first leaves the lock usable if the panic is caught.
+/// Kept out of line so that `read`'s fast path is only a compare and branch.
+#[cold]
+#[inline(never)]
+fn reader_count_overflow(counter: &AtomicUsize) -> ! {
+    counter.fetch_sub(1, Ordering::Release);
+    panic!("AsLock reader count overflow");
+}
+
 impl<T> AsLock<T> {
     /// Create an `AsLock`. t1 & t2 must be identical; this is left to the
     /// caller to enforce.
@@ -201,6 +219,12 @@ impl<T> AsLock<T> {
     }
 
     /// Obtain a read guard to the active table. This never blocks on a writer.
+    ///
+    /// # Panics
+    ///
+    /// If one reader shard already counts `usize::MAX / 2` read guards. Only
+    /// leaked guards (e.g. from `mem::forget`) can cause this, as with
+    /// `RwLock`'s reader count overflow.
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
         let thread_index = thread_index();
         loop {
@@ -231,7 +255,9 @@ impl<T> AsLock<T> {
             // out without touching the data. Loom doesn't model this ordering
             // for accesses, so under loom a fence stands in for it (see
             // `loom_seq_cst_fence`).
-            counter.fetch_add(1, Ordering::SeqCst);
+            if counter.fetch_add(1, Ordering::SeqCst) > MAX_READERS_PER_SHARD {
+                reader_count_overflow(counter);
+            }
             loom_seq_cst_fence();
             if self.active_table.0.load(Ordering::SeqCst) == table_ptr {
                 return AsLockReadGuard {
@@ -694,6 +720,40 @@ mod test {
             std::mem::size_of::<TrackedMut<'_, u64>>(),
             std::mem::size_of::<&mut u64>()
         );
+    }
+
+    #[test]
+    fn reader_count_overflow_panics() {
+        let aslock = AsLock::<i32>::with_shards(1, 1);
+        // Leaking enough guards to get here would take centuries on 64-bit, so
+        // set the (only) shard's count directly.
+        //
+        // SAFETY: Tables are valid for the life of `aslock`, and only the reader
+        // counters are accessed.
+        let counter = &unsafe { &*aslock.active_table.0.load(Ordering::Relaxed) }.readers[0].0;
+
+        // The last read that fits.
+        counter.store(MAX_READERS_PER_SHARD, Ordering::Relaxed);
+        drop(aslock.read());
+        assert_eq!(counter.load(Ordering::Relaxed), MAX_READERS_PER_SHARD);
+
+        // One more read panics instead of counting, and leaves the count as it
+        // was.
+        counter.store(MAX_READERS_PER_SHARD + 1, Ordering::Relaxed);
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(aslock.read())))
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<&str>(),
+            Some(&"AsLock reader count overflow")
+        );
+        assert_eq!(counter.load(Ordering::Relaxed), MAX_READERS_PER_SHARD + 1);
+
+        // Once those guards are gone, the lock works as usual: both writes
+        // (which wait on each table in turn) go through.
+        counter.store(0, Ordering::Relaxed);
+        aslock.write().update_tables_closure(|t| *t += 1);
+        aslock.write().update_tables_closure(|t| *t += 1);
+        assert_eq!(*aslock.read(), 3);
     }
 
     // Every thread shares one shard: correct, just contended.
