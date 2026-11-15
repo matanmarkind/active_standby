@@ -174,6 +174,12 @@ impl<T> Reader<T> {
         let TableAndEpoch { table, epoch } = &*self.sync_state;
 
         // 2. Lock the active table.
+        //
+        // Acquire: the last store to `epoch` may have come from a guard dropped
+        // on another thread (guards are `Send`). Acquiring that Release store
+        // orders that thread's reads of the table before our increment below,
+        // and so, through our own guard's Release, before the Writer's next
+        // mutation, in case the Writer only ever sees our stores.
         let old_epoch = epoch.load(Ordering::Acquire);
         assert_eq!(old_epoch % 2, 0, "Reader is not reentrant");
 
@@ -181,7 +187,21 @@ impl<T> Reader<T> {
         // effectively locks the active_table, making it safe for the reader to
         // proceed knowing that the Writer will not be able to access this table
         // until epoch is incremented again.
-        epoch.store(old_epoch + 1, Ordering::Release);
+        //
+        // This is one half of a handshake with the Writer's swap (see
+        // `AsLockWriteGuard::drop`). Each side stores one location and then
+        // loads the other's: we store `epoch` then load `table`, the Writer
+        // stores `table` then loads `epoch`. A SeqCst fence between the store
+        // and the load, on both sides, guarantees at least one side sees the
+        // other's store: either the Writer sees our odd epoch and waits for
+        // us, or we load the new table. Without the fences both loads could
+        // miss, and we'd read the table the Writer is about to mutate. Fences
+        // rather than SeqCst accesses because loom only models the former
+        // (see the TODO in `sync::AsLock::read`).
+        //
+        // The fence does the work, so this store can be Relaxed: nothing we
+        // did before it needs publishing to the Writer.
+        epoch.store(old_epoch + 1, Ordering::Relaxed);
         fence(Ordering::SeqCst);
 
         // 3. Atomic load of the active table. The actual dereference will
@@ -195,7 +215,11 @@ impl<T> Reader<T> {
         // SAFETY: Thread safety is what must be handled by us manually. The
         // `epoch` counter by the Reader and `await_standby_table_free` by the
         // Writer.
-        let active_table = unsafe { &*table.load(Ordering::SeqCst) };
+        //
+        // Acquire, to pair with the Writer's Release swap so that we see the
+        // updates it made to this table. The handshake's ordering comes from
+        // the fence above, so this needn't be SeqCst.
+        let active_table = unsafe { &*table.load(Ordering::Acquire) };
         AsLockReadGuard {
             // SAFETY: See above: the epoch keeps the Writer from mutating this
             // table until the guard is dropped.
@@ -231,8 +255,16 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
     fn drop(&mut self) {
         // The writer may mutate the table as soon as the epoch says we're done.
         self.active_table.end();
-        let old_epoch = self.epoch.load(Ordering::Acquire);
+        // Relaxed: this reads the odd epoch stored when the guard was taken.
+        // If the guard has since moved to another thread, whatever moved it
+        // already synchronized with that thread, so nothing else needs
+        // acquiring here.
+        let old_epoch = self.epoch.load(Ordering::Relaxed);
         debug_assert_eq!(old_epoch % 2, 1);
+        // Release is required: it pairs with the Writer's Acquire loads of
+        // `epoch`, so once the Writer sees this store, our reads of the table
+        // happen before its next mutation of it. With Relaxed, those reads
+        // could still be in progress while the Writer mutates the table.
         self.epoch.store(old_epoch + 1, Ordering::Release);
     }
 }
@@ -324,6 +356,8 @@ impl<T> Writer<T> {
                         // This Reader has been dropped.
                         return false;
                     }
+                    // Acquire is required, to pair with the Release store in
+                    // `AsLockReadGuard::drop` (see there).
                     Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),
                 };
 
@@ -398,9 +432,10 @@ impl<T> AsLockHandle<T> {
         let writer: &mut Writer<_> = &mut mg;
 
         // Wait until the standby table is free of AsLockReadGuards so it is safe to
-        // update.
+        // update. The Acquire loads of `epoch`, here and in
+        // `AsLockWriteGuard::drop`, keep the mutations below from being moved
+        // before them, by the compiler or the CPU.
         writer.await_standby_table_free();
-        std::sync::atomic::compiler_fence(Ordering::SeqCst);
 
         // SAFETY: The pointer is valid for the Writer's lifetime, we hold the
         // Writer lock, and no AsLockReadGuard points to the standby table.
@@ -535,20 +570,34 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
 
         for (key, table_and_epoch) in writer.readers.lock().iter_mut() {
             // Swap the active table for each Reader.
+            //
+            // Release, so that a Reader whose Acquire load sees the new pointer
+            // also sees our updates to that table. The handshake with the
+            // Reader (see `Reader::read`) relies on the fence below, not on
+            // this being SeqCst. The swap never fails, so the failure ordering
+            // is Relaxed.
             let res = table_and_epoch.table.compare_exchange(
                 writer.standby_table,
                 writer.active_table,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
+                Ordering::Release,
+                Ordering::Relaxed,
             );
             assert_eq!(res, Ok(writer.standby_table));
 
-            // Make sure that swap occurs before recording the epoch.
+            // Make sure that swap occurs before recording the epoch. This is the
+            // Writer's half of the handshake in `Reader::read`, and must be a
+            // SeqCst fence: Acquire/Release can't keep a store from being
+            // reordered after a later load.
             fence(Ordering::SeqCst);
 
             // Once the tables have been swapped, record the epoch of each
             // reader so that we will know if it is safe to update the new
             // standby table.
+            //
+            // Acquire is required: if the epoch is even, the next write
+            // mutates this reader's old table without waiting, so this load
+            // must pair with the Release in `AsLockReadGuard::drop` to order
+            // the reader's reads before that.
             let first_epoch_after_swap = table_and_epoch.epoch.load(Ordering::Acquire);
             if first_epoch_after_swap % 2 != 0 {
                 // If the epoch is even, it means that there is no AsLockReadGuard

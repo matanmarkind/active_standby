@@ -176,7 +176,9 @@ fn normalize_num_shards(num_shards: usize) -> usize {
 #[cold]
 #[inline(never)]
 fn reader_count_overflow(counter: &AtomicUsize) -> ! {
-    counter.fetch_sub(1, Ordering::Release);
+    // Relaxed, as for the back-out in `read`: this reader never touched the
+    // data.
+    counter.fetch_sub(1, Ordering::Relaxed);
     panic!("AsLock reader count overflow");
 }
 
@@ -213,6 +215,9 @@ impl<T> AsLock<T> {
     pub fn num_shards(&self) -> usize {
         // SAFETY: Tables are valid for the life of `AsLock` (see `read`). Only
         // the `readers` slice is accessed, which is never mutated.
+        //
+        // Relaxed: both tables have the same `readers` length, set at
+        // construction, so either pointer gives the right answer.
         unsafe { &*self.active_table.0.load(Ordering::Relaxed) }
             .readers
             .len()
@@ -228,7 +233,13 @@ impl<T> AsLock<T> {
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
         let thread_index = thread_index();
         loop {
-            let table_ptr = self.active_table.0.load(Ordering::SeqCst);
+            // Relaxed: this only picks a candidate table. Nothing is trusted
+            // until the reload below confirms it, so this load isn't part of
+            // the handshake described there, and the data is only read after
+            // that reload's Acquire. All we touch before then is `readers`,
+            // which is never mutated after construction. A stale pointer just
+            // fails the reload and retries.
+            let table_ptr = self.active_table.0.load(Ordering::Relaxed);
             // SAFETY: The safety issue here is active_table being an invalid
             // ptr. This should never happen since standby/active table are
             // created on creation and only dropped when AsLock is dropped. In
@@ -246,20 +257,39 @@ impl<T> AsLock<T> {
             // tables and start mutating the table we loaded (now the standby
             // table), having already seen our counter at 0.
             //
-            // All four accesses involved (the writer's swap and its counter
-            // loads, our increment and our reload) are SeqCst, so they are in
-            // a single total order. If our reload still sees `table_ptr`, our
-            // increment came before the swap, which came before the writer
-            // checked the counters, so the writer will wait for this guard. If
-            // our reload sees a different table, a swap happened and we back
-            // out without touching the data. Loom doesn't model this ordering
-            // for accesses, so under loom a fence stands in for it (see
-            // `loom_seq_cst_fence`).
-            if counter.fetch_add(1, Ordering::SeqCst) > MAX_READERS_PER_SHARD {
+            // So this is one half of a handshake with the writer, the same as
+            // lockless's (see `lockless::Reader::read`). Each side stores one
+            // location and then loads the other's: we increment our counter
+            // then reload `active_table`; the writer swaps `active_table` (when
+            // the last write guard is dropped) then loads the counters (in the
+            // next `write`). A SeqCst fence between the store and the load, on
+            // both sides, guarantees at least one side sees the other's store:
+            // either the writer sees our increment and waits for this guard,
+            // or our reload sees the swap and we back out without touching the
+            // data. Acquire/Release alone can't: both loads could miss, and the
+            // writer would mutate the table under us.
+            //
+            // SeqCst on all four accesses instead of the fences would also
+            // work, and saves an `mfence` per read on x86. But loom models
+            // SeqCst accesses only as AcqRel, while it does model SeqCst
+            // fences, so with fences the loom models check the ordering this
+            // code actually relies on, rather than a loom-only stand-in.
+            //
+            // TODO: Once loom models SeqCst accesses
+            // (https://github.com/tokio-rs/loom/issues/180), switch both
+            // halves of this handshake, and lockless's, to SeqCst accesses and
+            // drop the fences. Measure `rguard_uncontended/sync` before and
+            // after: the fence cost about 3 ns per read here (11 -> 14 ns),
+            // within this machine's noise for contended reads.
+            //
+            // The fence orders the increment, so it can be Relaxed. The reload
+            // is Acquire, pairing with the writer's Release swap so that we
+            // see the updates it published to this table.
+            if counter.fetch_add(1, Ordering::Relaxed) > MAX_READERS_PER_SHARD {
                 reader_count_overflow(counter);
             }
-            loom_seq_cst_fence();
-            if self.active_table.0.load(Ordering::SeqCst) == table_ptr {
+            fence(Ordering::SeqCst);
+            if self.active_table.0.load(Ordering::Acquire) == table_ptr {
                 return AsLockReadGuard {
                     // SAFETY: The writer only mutates the standby table, after
                     // waiting for its counters to reach 0. This table is
@@ -273,7 +303,13 @@ impl<T> AsLock<T> {
             // Each retry requires a writer to have swapped the tables since the
             // last load, so readers make progress unless writers continuously
             // complete writes in that tiny window (lock-free, not wait-free).
-            counter.fetch_sub(1, Ordering::Release);
+            //
+            // Relaxed: we never touched the data, so this decrement has nothing
+            // to order before the writer's mutation. Being an RMW, it also
+            // doesn't break the Release of other readers' decrements on this
+            // counter: a writer whose load sees our decrement still
+            // synchronizes with theirs.
+            counter.fetch_sub(1, Ordering::Relaxed);
             spin_loop();
         }
     }
@@ -295,19 +331,34 @@ impl<T> AsLock<T> {
         // This should never happen since standby/active table are created on
         // creation and only dropped when `AsLock` is dropped. In between they
         // are swapped, but that shouldn't affect their valididty as pointers.
-        let standby = unsafe { &*self.standby_table.load(Ordering::SeqCst) };
+        //
+        // Relaxed: only writers store `standby_table`, and they do so while
+        // holding `ops_to_replay`, whose lock we now hold, so the lock already
+        // orders this load, and the last writer's updates to the table, after
+        // the last swap.
+        let standby = unsafe { &*self.standby_table.load(Ordering::Relaxed) };
 
         // Wait for `AsLockReadGuard`s which exist from before the last swap.
         // Each shard only needs to be seen at 0 once: any reader incrementing
         // it after that will see the swap when it reloads `active_table` and
-        // back out without touching the data (see `read`). The fence is the
-        // writer's half of the loom stand-in described there.
-        loom_seq_cst_fence();
+        // back out without touching the data (see `read`).
+        //
+        // The fence is the writer's half of the handshake described there.
+        // The swap it orders before the loads below was made when the last
+        // write guard was dropped, possibly on another thread; the
+        // `ops_to_replay` lock orders that swap before this fence, which is
+        // all the fence's guarantee needs.
+        //
+        // The loads are Acquire, pairing with the Release decrement in
+        // `AsLockReadGuard::drop`: a load that sees a reader's decrement also
+        // sees everything that reader did before it, so its reads of the data
+        // happen before our writes below.
+        fence(Ordering::SeqCst);
         for shard in &*standby.readers {
             // Fresh for each shard: one long-held guard shouldn't make the
             // writer sleep through the others clearing.
             let mut backoff = Backoff::new();
-            while shard.0.load(Ordering::SeqCst) != 0 {
+            while shard.0.load(Ordering::Acquire) != 0 {
                 backoff.snooze();
             }
         }
@@ -333,11 +384,15 @@ impl<T> AsLock<T> {
 
 impl<T> Drop for AsLock<T> {
     fn drop(&mut self) {
+        // Relaxed: `&mut self` means no other thread can be using the lock,
+        // and whatever handed us `self` already synchronized with the last
+        // thread that did.
+        //
         // SAFETY: Tables are created on class creation, and while swapped, they
         // are never changed to an invalid state during the life of `AsLock`.
         unsafe {
-            let _active_table = Box::from_raw(self.active_table.0.load(Ordering::SeqCst));
-            let _standby_table = Box::from_raw(self.standby_table.load(Ordering::SeqCst));
+            let _active_table = Box::from_raw(self.active_table.0.load(Ordering::Relaxed));
+            let _standby_table = Box::from_raw(self.standby_table.load(Ordering::Relaxed));
         }
     }
 }
@@ -380,7 +435,10 @@ impl<T: fmt::Debug> fmt::Debug for AsLock<T> {
 
 impl<T> Drop for AsLockReadGuard<'_, T> {
     /// Notify the writer that this reader is done with the table. Release so
-    /// that our reads of the data happen before the writer's next mutation.
+    /// that our reads of the data happen before the writer's next mutation:
+    /// the writer's Acquire load that sees the counter drop also sees our
+    /// reads as done. Relaxed would let those reads be reordered past the
+    /// decrement, i.e. still be in progress while the writer mutates the data.
     fn drop(&mut self) {
         // The writer may mutate the data as soon as the counter is released.
         self.data.end();
@@ -448,27 +506,36 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
         // Readers may use the data as soon as the tables are swapped.
         self.data.end();
 
-        let active_table = self.active_table.load(Ordering::SeqCst);
-        let standby_table = self.standby_table.load(Ordering::SeqCst);
+        // Relaxed: only writers store either pointer, and we hold
+        // `ops_to_replay`, so these loads only need to see earlier writers'
+        // stores, which the lock already orders before us.
+        let active_table = self.active_table.load(Ordering::Relaxed);
+        let standby_table = self.standby_table.load(Ordering::Relaxed);
         assert_ne!(active_table, standby_table);
 
-        // Swap the active and standby tables. This publishes the updates: the
-        // SeqCst store releases our writes to `data`, and readers load the
-        // pointer with SeqCst (acquire). These should never fail because there
-        // can only ever be 1 writer which spawns only 1 AsLockWriteGuard.
+        // Swap the active and standby tables. These should never fail because
+        // there can only ever be 1 writer which spawns only 1 AsLockWriteGuard,
+        // so the failure orderings are Relaxed.
+        //
+        // The `active_table` swap is the writer's store in the handshake
+        // described in `read`; the fence in the next `write` orders it before
+        // that write's counter loads. It is Release so that a reader whose
+        // Acquire reload sees the new pointer also sees our writes to `data`.
         let res = self.active_table.compare_exchange(
             active_table,
             standby_table,
-            Ordering::SeqCst,
-            Ordering::SeqCst,
+            Ordering::Release,
+            Ordering::Relaxed,
         );
         assert_eq!(res, Ok(active_table));
 
+        // Relaxed: `standby_table` is only read by writers, under the lock,
+        // whose release when this guard is dropped publishes this store.
         let res = self.standby_table.compare_exchange(
             standby_table,
             active_table,
-            Ordering::SeqCst,
-            Ordering::SeqCst,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
         );
         assert_eq!(res, Ok(standby_table));
 
@@ -832,24 +899,26 @@ mod test {
         // but it swaps the tables so that `rg` now points to the standby table.
         aslock.write().update_tables_closure(|t| *t += 1);
 
+        // Relaxed: this flag only reports progress, and the final check comes
+        // after `join`, which orders the store before it.
         let wrote = Arc::new(AtomicBool::new(false));
         let writer = {
             let aslock = Arc::clone(&aslock);
             let wrote = Arc::clone(&wrote);
             thread::spawn(move || {
                 aslock.write().update_tables_closure(|t| *t += 1);
-                wrote.store(true, Ordering::SeqCst);
+                wrote.store(true, Ordering::Relaxed);
             })
         };
 
         thread::sleep(Duration::from_millis(50));
-        assert!(!wrote.load(Ordering::SeqCst));
+        assert!(!wrote.load(Ordering::Relaxed));
         // Old guard still sees the value from before the swap.
         assert_eq!(*rg, 1);
         drop(rg);
 
         assert!(writer.join().is_ok());
-        assert!(wrote.load(Ordering::SeqCst));
+        assert!(wrote.load(Ordering::Relaxed));
         assert_eq!(*aslock.read(), 3);
     }
 }

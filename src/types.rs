@@ -237,21 +237,6 @@ unsafe impl<T: Sync> Send for TrackedRef<'_, T> {}
 // SAFETY: As for `Send`: like `&T`, and the pointer is never dereferenced.
 unsafe impl<T: Sync> Sync for TrackedRef<'_, T> {}
 
-/// A `fence(SeqCst)` under loom, nothing otherwise.
-///
-/// `sync::AsLock`'s reader/writer handshake relies on its `SeqCst` accesses
-/// forming one total order (see `sync::AsLock::read`). Loom models `SeqCst`
-/// accesses as `AcqRel` (see its README), under which each side can miss the
-/// other's write, so it reports races that can't happen. It does model `SeqCst`
-/// fences, so the handshake places one between each side's write and its read:
-/// a stand-in loom can check for the ordering the real code gets from its
-/// accesses.
-#[inline]
-pub(crate) fn loom_seq_cst_fence() {
-    #[cfg(loom)]
-    fence(Ordering::SeqCst);
-}
-
 // Each thread that reads a `sync::AsLock` gets a small index, which picks its
 // reader counter (shard): `thread_index & (num_shards - 1)`. The goal is to
 // give concurrent readers different counters, so they don't contend.
@@ -304,6 +289,12 @@ impl Drop for ThreadIndex {
 /// `THREADS_PER_INDEX`).
 #[cfg(not(loom))]
 fn claim_thread_index(threads_per_index: &[AtomicU16]) -> usize {
+    // Every access here is Relaxed: the counts only guide which shard a thread
+    // reads on, and guard no data, so no other memory needs to be ordered
+    // around them. They still stay exact, since each claim and release is a
+    // single atomic RMW whatever its ordering. A stale load can only make the
+    // CAS below fail (and rescan) or steer a thread to a busier index, which
+    // costs contention but never correctness.
     loop {
         let mut best_index = 0;
         let mut best_count = u16::MAX;
@@ -322,8 +313,7 @@ fn claim_thread_index(threads_per_index: &[AtomicU16]) -> usize {
             .expect("every AsLock thread index is full");
 
         // Scanning and incrementing aren't atomic, so another thread may have
-        // claimed this index in between; if so, rescan. Relaxed is enough since
-        // this only guides placement and doesn't guard any data.
+        // claimed this index in between; if so, rescan.
         if threads_per_index[best_index]
             .compare_exchange(best_count, new_count, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
@@ -335,6 +325,7 @@ fn claim_thread_index(threads_per_index: &[AtomicU16]) -> usize {
 
 #[cfg(not(loom))]
 fn release_thread_index(threads_per_index: &[AtomicU16], index: usize) {
+    // Relaxed, as in `claim_thread_index`.
     threads_per_index[index].fetch_sub(1, Ordering::Relaxed);
 }
 
@@ -366,6 +357,7 @@ loom::lazy_static! {
 }
 #[cfg(loom)]
 loom::thread_local! {
+    // Relaxed: the RMW alone makes the indices unique, and they guard no data.
     static THREAD_INDEX: usize = NEXT_THREAD_INDEX.fetch_add(1, Ordering::Relaxed);
 }
 #[cfg(loom)]

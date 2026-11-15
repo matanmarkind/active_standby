@@ -85,6 +85,9 @@ impl Background {
     fn spawn(&mut self, mut f: impl FnMut() + Send + 'static) {
         let stop = Arc::clone(&self.stop);
         self.threads.push(std::thread::spawn(move || {
+            // Relaxed: the flag only says when to stop, and publishes no other
+            // data. The store is still seen promptly, and `join` orders
+            // everything the thread did before `drop` returns.
             while !stop.load(Ordering::Relaxed) {
                 f();
             }
@@ -94,6 +97,7 @@ impl Background {
 
 impl Drop for Background {
     fn drop(&mut self) {
+        // Relaxed, see `spawn`.
         self.stop.store(true, Ordering::Relaxed);
         for t in self.threads.drain(..) {
             t.join().unwrap();

@@ -53,6 +53,7 @@ mutant() {
     local name=$1 file=$2 expect=$3 old=$4 new=$5
     local path="$work/crate/$file"
     local filter="loom_tests::${name%%_*}_"
+    printf '%s\0%s\0%s\0' "$file" "$old" "$new" >>"$work/targets"
     cp "$path" "$path.orig"
 
     if ! python3 - "$path" "$old" "$new" <<'EOF'; then
@@ -118,23 +119,22 @@ EOF
 }
 
 # sync::AsLock
-#
-# Not mutated here: weakening the SeqCst accesses in `read` and `write` (the
-# reader's increment and reload, the writer's swap and counter loads). The
-# handshake relies on them forming a single total order, but loom treats
-# SeqCst accesses as AcqRel, so the models can't see that order or its
-# absence. Under loom, `loom_seq_cst_fence` stands in for it, and the
-# `*_no_fence` mutants check that the models catch the race when it's missing.
-# Weakening the accesses themselves is invisible to the models: that argument
-# is only checked by review (see the comment in `read`).
 
 mutant sync_reader_skips_recheck "$sync" "$race" \
-    'if self.active_table.0.load(Ordering::SeqCst) == table_ptr {' \
-    'if true || self.active_table.0.load(Ordering::SeqCst) == table_ptr {'
+    'if self.active_table.0.load(Ordering::Acquire) == table_ptr {' \
+    'if true || self.active_table.0.load(Ordering::Acquire) == table_ptr {'
+
+mutant sync_reload_relaxed "$sync" "$race" \
+    'if self.active_table.0.load(Ordering::Acquire) == table_ptr {' \
+    'if self.active_table.0.load(Ordering::Relaxed) == table_ptr {'
 
 mutant sync_writer_ignores_readers "$sync" "$race" \
-    'while shard.0.load(Ordering::SeqCst) != 0 {' \
-    'while false && shard.0.load(Ordering::SeqCst) != 0 {'
+    'while shard.0.load(Ordering::Acquire) != 0 {' \
+    'while false && shard.0.load(Ordering::Acquire) != 0 {'
+
+mutant sync_writer_loads_relaxed "$sync" "$race" \
+    'while shard.0.load(Ordering::Acquire) != 0 {' \
+    'while shard.0.load(Ordering::Relaxed) != 0 {'
 
 # The writer must wait on every shard a reader may have announced on, or it
 # mutates the table under a reader on a shard it skipped. The single-shard
@@ -145,11 +145,11 @@ mutant sync_writer_checks_first_shard_only "$sync" "$race" \
     'for shard in standby.readers.iter().take(1) {'
 
 mutant sync_reader_no_fence "$sync" "$race" \
-    $'loom_seq_cst_fence();\n            if self.active_table' \
+    $'fence(Ordering::SeqCst);\n            if self.active_table' \
     $'if self.active_table'
 
 mutant sync_writer_no_fence "$sync" "$race" \
-    $'loom_seq_cst_fence();\n        for shard in' \
+    $'fence(Ordering::SeqCst);\n        for shard in' \
     $'for shard in'
 
 mutant sync_guard_drop_relaxed "$sync" "$race" \
@@ -157,7 +157,7 @@ mutant sync_guard_drop_relaxed "$sync" "$race" \
     'self.counter.fetch_sub(1, Ordering::Relaxed);'
 
 mutant sync_swap_relaxed "$sync" "$race" \
-    $'let res = self.active_table.compare_exchange(\n            active_table,\n            standby_table,\n            Ordering::SeqCst,\n            Ordering::SeqCst,' \
+    $'let res = self.active_table.compare_exchange(\n            active_table,\n            standby_table,\n            Ordering::Release,\n            Ordering::Relaxed,' \
     $'let res = self.active_table.compare_exchange(\n            active_table,\n            standby_table,\n            Ordering::Relaxed,\n            Ordering::Relaxed,'
 
 # lockless::AsLockHandle
@@ -167,20 +167,92 @@ mutant lockless_writer_ignores_readers "$lockless" "$race" \
     'false && epoch <= *first_epoch_after_swap && *first_epoch_after_swap % 2 != 0'
 
 mutant lockless_reader_no_fence "$lockless" "$race" \
-    $'epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::SeqCst);' \
-    'epoch.store(old_epoch + 1, Ordering::Release);'
+    $'epoch.store(old_epoch + 1, Ordering::Relaxed);\n        fence(Ordering::SeqCst);' \
+    'epoch.store(old_epoch + 1, Ordering::Relaxed);'
 
 mutant lockless_writer_no_fence "$lockless" "$race" \
-    $'// Make sure that swap occurs before recording the epoch.\n            fence(Ordering::SeqCst);' \
-    '// Make sure that swap occurs before recording the epoch.'
+    $'// reordered after a later load.\n            fence(Ordering::SeqCst);' \
+    '// reordered after a later load.'
 
 mutant lockless_table_load_relaxed "$lockless" "$race" \
-    'let active_table = unsafe { &*table.load(Ordering::SeqCst) };' \
+    'let active_table = unsafe { &*table.load(Ordering::Acquire) };' \
     'let active_table = unsafe { &*table.load(Ordering::Relaxed) };'
+
+mutant lockless_swap_relaxed "$lockless" "$race" \
+    $'writer.active_table,\n                Ordering::Release,' \
+    $'writer.active_table,\n                Ordering::Relaxed,'
+
+mutant lockless_await_epoch_relaxed "$lockless" "$race" \
+    'Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),' \
+    'Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Relaxed),'
+
+mutant lockless_swap_epoch_relaxed "$lockless" "$race" \
+    'let first_epoch_after_swap = table_and_epoch.epoch.load(Ordering::Acquire);' \
+    'let first_epoch_after_swap = table_and_epoch.epoch.load(Ordering::Relaxed);'
 
 mutant lockless_guard_drop_relaxed "$lockless" "$race" \
     'self.epoch.store(old_epoch + 1, Ordering::Release);' \
     'self.epoch.store(old_epoch + 1, Ordering::Relaxed);'
+
+# Coverage: every non-Relaxed ordering and every fence in src/ must be weakened
+# or removed by some mutant above, or be exempt below with a reason, so that a
+# new ordering can't land without a mutant showing the models need it. A
+# mutant covers an ordering if its target text contains it and its
+# replacement has fewer of that ordering (or fence) than the target.
+#
+# exempt <file> <text> <reason>: <text> must match exactly once.
+exempt() {
+    printf '%s\0%s\0' "$1" "$2" >>"$work/exempt"
+}
+
+exempt "$lockless" 'let old_epoch = epoch.load(Ordering::Acquire);' \
+    'Only needed for a guard dropped on another thread with no sync back, where read can panic "Reader is not reentrant" first, so no model can show it.'
+
+touch "$work/targets" "$work/exempt"
+uncovered=$(cd "$repo" && python3 - "$work/targets" "$work/exempt" <<'PY'
+import glob, re, sys
+
+def records(path, n):
+    fields = open(path).read().split("\0")[:-1]
+    return [fields[i:i + n] for i in range(0, len(fields), n)]
+
+token = re.compile(r"Ordering::(?:SeqCst|Acquire|Release|AcqRel)|(?<![\w])fence\(")
+covered = {}  # file -> offsets of the tokens that are covered
+for file, old, new in records(sys.argv[1], 3):
+    src = open(file).read()
+    if src.count(old) != 1:
+        continue  # reported as BROKEN above
+    start = src.find(old)
+    for m in token.finditer(old):
+        if new.count(m.group()) < old.count(m.group()):
+            covered.setdefault(file, set()).add(start + m.start())
+for file, text in records(sys.argv[2], 2):
+    src = open(file).read()
+    if src.count(text) != 1:
+        print(f"{file}: exempt text matches {src.count(text)} times, expected 1: {text!r}")
+        continue
+    start = src.find(text)
+    for m in token.finditer(text):
+        covered.setdefault(file, set()).add(start + m.start())
+
+for file in sorted(glob.glob("src/**/*.rs", recursive=True)):
+    src = open(file).read()
+    for m in token.finditer(src):
+        line_start = src.rfind("\n", 0, m.start()) + 1
+        line = src[line_start:src.find("\n", m.start())]
+        code = line.split("//")[0]
+        if m.start() - line_start >= len(code):
+            continue  # in a comment
+        if m.start() not in covered.get(file, set()):
+            print(f"{file}:{src.count(chr(10), 0, m.start()) + 1}: {line.strip()}")
+PY
+)
+if [ -n "$uncovered" ]; then
+    echo
+    echo "Orderings no mutant checks (add a mutant, or an exemption with a reason):"
+    printf '%s\n' "$uncovered" | sed 's/^/  /'
+    failures+=("coverage")
+fi
 
 echo
 echo "$killed killed, ${#failures[@]} not"
