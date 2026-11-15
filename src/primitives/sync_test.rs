@@ -1,0 +1,359 @@
+use super::*;
+use std::thread;
+
+struct PushVec<T> {
+    value: T,
+}
+impl<'a, T> UpdateTables<'a, Vec<T>, ()> for PushVec<T>
+where
+    T: Clone,
+{
+    fn apply_first(&mut self, table: &'a mut Vec<T>) {
+        table.push(self.value.clone());
+    }
+    fn apply_second(self, table: &mut Vec<T>) {
+        table.push(self.value); // Move the value instead of cloning.
+    }
+}
+
+struct PopVec {}
+impl PopVec {
+    fn apply<T>(table: &mut Vec<T>) -> Option<T> {
+        table.pop()
+    }
+}
+impl<'a, T> UpdateTables<'a, Vec<T>, Option<T>> for PopVec {
+    fn apply_first(&mut self, table: &'a mut Vec<T>) -> Option<T> {
+        Self::apply(table)
+    }
+    fn apply_second(self, table: &mut Vec<T>) {
+        Self::apply(table);
+    }
+}
+
+#[test]
+fn one_write_guard() {
+    // TODO: Have a multithreaded test for this.
+    let writer = AsLock::<Vec<i32>>::default();
+    let _wg = writer.write();
+    // let wg2 = writer.write();
+}
+
+#[test]
+fn publish_update() {
+    let aslock = Arc::new(AsLock::<Vec<i32>>::default());
+    assert_eq!(aslock.read().len(), 0);
+
+    {
+        let mut wg = aslock.write();
+        wg.update_tables(PushVec { value: 2 });
+        assert_eq!(wg.len(), 1);
+        {
+            // Perform check in another thread to avoid potential deadlock
+            // (calling both read and write on aslock at the same time).
+            let aslock = Arc::clone(&aslock);
+            assert!(thread::spawn(move || {
+                assert_eq!(aslock.read().len(), 0);
+            })
+            .join()
+            .is_ok());
+        }
+    }
+
+    // When the write guard is dropped it publishes the changes to the readers.
+    assert_eq!(*aslock.read(), vec![2]);
+}
+
+#[test]
+fn update_tables_closure() {
+    let aslock = Arc::new(AsLock::<Vec<i32>>::default());
+    assert_eq!(aslock.read().len(), 0);
+
+    {
+        let mut wg = aslock.write();
+        wg.update_tables_closure(|vec| vec.push(2));
+        assert_eq!(wg.len(), 1);
+        {
+            // Perform check in another thread to avoid potential deadlock
+            // (calling both read and write on aslock at the same time).
+            let aslock = Arc::clone(&aslock);
+            assert!(thread::spawn(move || {
+                assert_eq!(aslock.read().len(), 0);
+            })
+            .join()
+            .is_ok());
+        }
+    }
+
+    // When the write guard is dropped it publishes the changes to the readers.
+    assert_eq!(*aslock.read(), vec![2]);
+}
+
+#[test]
+fn multi_apply() {
+    let aslock = AsLock::<Vec<i32>>::default();
+    {
+        let mut wg = aslock.write();
+        wg.update_tables(PushVec { value: 2 });
+        wg.update_tables(PushVec { value: 3 });
+        wg.update_tables(PushVec { value: 4 });
+        wg.update_tables(PopVec {});
+        wg.update_tables(PushVec { value: 5 });
+    }
+    assert_eq!(*aslock.read(), vec![2, 3, 5]);
+}
+
+#[test]
+fn multi_publish() {
+    let aslock = AsLock::<Vec<Box<i32>>>::default();
+    {
+        let mut wg = aslock.write();
+        wg.update_tables(PushVec { value: Box::new(2) });
+        wg.update_tables(PushVec { value: Box::new(3) });
+        wg.update_tables(PopVec {});
+        wg.update_tables(PushVec { value: Box::new(5) });
+    }
+    assert_eq!(*aslock.read(), vec![Box::new(2), Box::new(5)]);
+
+    {
+        let mut wg = aslock.write();
+        wg.update_tables(PushVec { value: Box::new(9) });
+        wg.update_tables(PushVec { value: Box::new(8) });
+        wg.update_tables(PopVec {});
+        wg.update_tables(PushVec { value: Box::new(7) });
+    }
+    assert_eq!(
+        *aslock.read(),
+        vec![Box::new(2), Box::new(5), Box::new(9), Box::new(7)]
+    );
+
+    {
+        let mut wg = aslock.write();
+        wg.update_tables(PopVec {});
+    }
+    assert_eq!(*aslock.read(), vec![Box::new(2), Box::new(5), Box::new(9)]);
+}
+
+#[test]
+fn multi_thread() {
+    let aslock = Arc::new(AsLock::<Vec<i32>>::default());
+    let aslock2 = Arc::clone(&aslock);
+    let handler = thread::spawn(move || {
+        while *aslock2.read() != vec![2, 3, 5] {
+            // Since commits oly happen when an AsLockWriteGuard is dropped
+            // no reader will see this state.
+            assert_ne!(*aslock2.read(), vec![2, 3, 4]);
+        }
+
+        // Show multiple readers in multiple threads.
+        let aslock3 = Arc::clone(&aslock2);
+        let handler = thread::spawn(move || while *aslock3.read() != vec![2, 3, 5] {});
+        assert!(handler.join().is_ok());
+    });
+
+    {
+        let mut wg = aslock.write();
+        wg.update_tables(PushVec { value: 2 });
+        wg.update_tables(PushVec { value: 3 });
+        wg.update_tables(PushVec { value: 4 });
+        wg.update_tables(PopVec {});
+        wg.update_tables(PushVec { value: 5 });
+    }
+
+    assert!(handler.join().is_ok());
+}
+
+#[test]
+fn debug_str() {
+    let aslock = AsLock::<Vec<i32>>::default();
+    assert_eq!(
+        format!("{aslock:?}"),
+        "AsLock { num_ops_to_replay: 0, standby_table: [], active_table: [] }"
+    );
+    {
+        let mut wg = aslock.write();
+        wg.update_tables(PushVec { value: 2 });
+        assert_eq!(
+            format!("{wg:?}"),
+            "AsLockWriteGuard { num_ops_to_replay: 1, standby_table: [2] }"
+        );
+    }
+    assert_eq!(
+        format!("{aslock:?}"),
+        "AsLock { num_ops_to_replay: 1, standby_table: [2], active_table: [2] }"
+    );
+    // The read guard is transparent in debug output, like a std/parking_lot
+    // read guard: it shows only the underlying data.
+    assert_eq!(format!("{:?}", aslock.read()), "[2]");
+}
+
+#[test]
+fn num_shards() {
+    assert_eq!(normalize_num_shards(0), 1);
+    assert_eq!(normalize_num_shards(1), 1);
+    assert_eq!(normalize_num_shards(3), 4);
+    assert_eq!(normalize_num_shards(16), 16);
+    assert_eq!(normalize_num_shards(MAX_NUM_SHARDS + 1), MAX_NUM_SHARDS);
+    assert_eq!(normalize_num_shards(usize::MAX), MAX_NUM_SHARDS);
+
+    assert_eq!(AsLock::with_shards(0, 5).num_shards(), 8);
+    let default_shards = AsLock::new(0).num_shards();
+    assert!(default_shards.is_power_of_two());
+    assert!(default_shards >= default_num_shards());
+}
+
+#[test]
+fn cache_padded() {
+    // Each shard must sit on its own cache line.
+    assert!(std::mem::align_of::<CachePadded<AtomicUsize>>() >= 64);
+    assert_eq!(
+        std::mem::size_of::<CachePadded<AtomicUsize>>(),
+        std::mem::align_of::<CachePadded<AtomicUsize>>()
+    );
+}
+
+#[test]
+fn access_tracking_is_free_outside_loom() {
+    // Loom's access tracking must not cost the real guards anything.
+    assert_eq!(
+        std::mem::size_of::<TrackedCell<u64>>(),
+        std::mem::size_of::<u64>()
+    );
+    assert_eq!(
+        std::mem::size_of::<TrackedRef<'_, u64>>(),
+        std::mem::size_of::<&u64>()
+    );
+    assert_eq!(
+        std::mem::size_of::<TrackedMut<'_, u64>>(),
+        std::mem::size_of::<&mut u64>()
+    );
+}
+
+#[test]
+fn reader_count_overflow_panics() {
+    let aslock = AsLock::<i32>::with_shards(1, 1);
+    // Leaking enough guards to get here would take centuries on 64-bit, so
+    // set the (only) shard's count directly.
+    //
+    // SAFETY: Tables are valid for the life of `aslock`, and only the reader
+    // counters are accessed.
+    let counter = &unsafe { &*aslock.active_table.0.load(Ordering::Relaxed) }.readers[0].0;
+
+    // The last read that fits.
+    counter.store(MAX_READERS_PER_SHARD, Ordering::Relaxed);
+    drop(aslock.read());
+    assert_eq!(counter.load(Ordering::Relaxed), MAX_READERS_PER_SHARD);
+
+    // One more read panics instead of counting, and leaves the count as it
+    // was.
+    counter.store(MAX_READERS_PER_SHARD + 1, Ordering::Relaxed);
+    let err =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(aslock.read()))).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<&str>(),
+        Some(&"AsLock reader count overflow")
+    );
+    assert_eq!(counter.load(Ordering::Relaxed), MAX_READERS_PER_SHARD + 1);
+
+    // Once those guards are gone, the lock works as usual: both writes
+    // (which wait on each table in turn) go through.
+    counter.store(0, Ordering::Relaxed);
+    aslock.write().update_tables_closure(|t| *t += 1);
+    aslock.write().update_tables_closure(|t| *t += 1);
+    assert_eq!(*aslock.read(), 3);
+}
+
+// Every thread shares one shard: correct, just contended.
+#[test]
+fn single_shard_multi_thread() {
+    let aslock = Arc::new(AsLock::<Vec<usize>>::with_shards(vec![], 1));
+    let readers: Vec<_> = (0..4)
+        .map(|_| {
+            let aslock = Arc::clone(&aslock);
+            thread::spawn(move || {
+                // Updates only ever push increasing values, so any table a
+                // reader sees must be a prefix of 0, 1, 2, ...
+                loop {
+                    let rg = aslock.read();
+                    assert!(rg.iter().copied().eq(0..rg.len()));
+                    if rg.len() == 100 {
+                        break;
+                    }
+                }
+            })
+        })
+        .collect();
+
+    for i in 0..100 {
+        aslock.write().update_tables(PushVec { value: i });
+    }
+    for reader in readers {
+        assert!(reader.join().is_ok());
+    }
+}
+
+#[test]
+fn nested_reads() {
+    let aslock = AsLock::<i32>::new(1);
+    let rg1 = aslock.read();
+    let rg2 = aslock.read();
+    assert_eq!(*rg1 + *rg2, 2);
+    drop(rg1);
+    drop(rg2);
+    // Both guards released their shard, so 2 writes (which wait on each
+    // table in turn) don't hang.
+    aslock.write().update_tables_closure(|t| *t += 1);
+    aslock.write().update_tables_closure(|t| *t += 1);
+    assert_eq!(*aslock.read(), 3);
+}
+
+#[test]
+fn read_guard_dropped_on_other_thread() {
+    let aslock = AsLock::<i32>::new(1);
+    let rg = aslock.read();
+    thread::scope(|s| {
+        s.spawn(move || {
+            assert_eq!(*rg, 1);
+            drop(rg);
+        });
+    });
+    // The guard's shard was decremented by the other thread, so writes
+    // don't hang waiting for it.
+    aslock.write().update_tables_closure(|t| *t += 1);
+    aslock.write().update_tables_closure(|t| *t += 1);
+    assert_eq!(*aslock.read(), 3);
+}
+
+#[test]
+fn write_waits_for_old_read_guard() {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    let aslock = Arc::new(AsLock::<i32>::new(1));
+    let rg = aslock.read();
+    // The first write uses the other table, so it doesn't wait on `rg`,
+    // but it swaps the tables so that `rg` now points to the standby table.
+    aslock.write().update_tables_closure(|t| *t += 1);
+
+    // Relaxed: this flag only reports progress, and the final check comes
+    // after `join`, which orders the store before it.
+    let wrote = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let aslock = Arc::clone(&aslock);
+        let wrote = Arc::clone(&wrote);
+        thread::spawn(move || {
+            aslock.write().update_tables_closure(|t| *t += 1);
+            wrote.store(true, Ordering::Relaxed);
+        })
+    };
+
+    thread::sleep(Duration::from_millis(50));
+    assert!(!wrote.load(Ordering::Relaxed));
+    // Old guard still sees the value from before the swap.
+    assert_eq!(*rg, 1);
+    drop(rg);
+
+    assert!(writer.join().is_ok());
+    assert!(wrote.load(Ordering::Relaxed));
+    assert_eq!(*aslock.read(), 3);
+}
