@@ -43,6 +43,57 @@ impl<T> Mutex<T> {
     }
 }
 
+/// How a writer waits for readers to leave a table. That usually takes
+/// nanoseconds, but can take arbitrarily long: a reader may hold its guard for
+/// a while, or be descheduled while holding it. Spinning through that would
+/// burn a core, and on a busy machine take CPU from the very reader being waited
+/// for. So `snooze` spins at first, then yields, then sleeps for exponentially
+/// longer, up to 1 ms. That caps how late the writer notices a long-held guard
+/// is gone at about 1 ms, for at most about a thousand wakeups per second.
+///
+/// While spinning, the caller re-checks after every spin hint, as std's locks
+/// do before they sleep. Spinning exponentially longer between checks instead
+/// was measurably slower: it overshoots the short waits that are the common
+/// case.
+pub(crate) struct Backoff {
+    step: u32,
+}
+
+impl Backoff {
+    pub(crate) fn new() -> Backoff {
+        Backoff { step: 0 }
+    }
+
+    /// Wait before the caller checks again, longer each call.
+    pub(crate) fn snooze(&mut self) {
+        // Loom has no notion of time: each call is just a point where it may
+        // switch threads.
+        #[cfg(loom)]
+        spin_loop();
+        #[cfg(not(loom))]
+        {
+            /// Steps that are a single spin hint (std's locks also spin 100).
+            const SPIN_STEPS: u32 = 100;
+            /// Steps before this one yield the thread, the rest sleep.
+            const YIELD_STEPS: u32 = SPIN_STEPS + 10;
+            const MIN_SLEEP: std::time::Duration = std::time::Duration::from_micros(16);
+            const MAX_SLEEP: std::time::Duration = std::time::Duration::from_millis(1);
+
+            if self.step < SPIN_STEPS {
+                spin_loop();
+            } else if self.step < YIELD_STEPS {
+                std::thread::yield_now();
+            } else {
+                // 16 µs, doubling each step up to 1 ms. The `min` only keeps
+                // the shift from overflowing; `MAX_SLEEP` is reached long before.
+                let doublings = (self.step - YIELD_STEPS).min(16);
+                std::thread::sleep(MIN_SLEEP.saturating_mul(1 << doublings).min(MAX_SLEEP));
+            }
+        }
+        self.step = self.step.saturating_add(1);
+    }
+}
+
 // Loom only sees memory accesses made through its own types, but the tables'
 // data is in a std `UnsafeCell`, guarded by the primitives' own counters. On its
 // own, loom can't tell if a reader and the writer use the same table at once,

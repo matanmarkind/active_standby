@@ -284,7 +284,8 @@ impl<T> AsLock<T> {
     /// This function may be slow because:
     /// 1. Another write guard exists.
     /// 2. A read guard still points to the standby table, meaning that said read guard came into
-    ///    existence before the last write guard was dropped.
+    ///    existence before the last write guard was dropped. The writer spins briefly waiting for
+    ///    it, then yields and sleeps (up to 1 ms at a time) instead of burning a core.
     /// 3. Replaying all of the updates that were applied to the last write guard.
     pub fn write(&self) -> AsLockWriteGuard<'_, T> {
         // Done first to ensure that writes are single threaded.
@@ -303,8 +304,11 @@ impl<T> AsLock<T> {
         // writer's half of the loom stand-in described there.
         loom_seq_cst_fence();
         for shard in &*standby.readers {
+            // Fresh for each shard: one long-held guard shouldn't make the
+            // writer sleep through the others clearing.
+            let mut backoff = Backoff::new();
             while shard.0.load(Ordering::SeqCst) != 0 {
-                spin_loop();
+                backoff.snooze();
             }
         }
 
