@@ -37,59 +37,60 @@ Before 3.0.0, unsync was named lockless. Both flavors' reads are lock free,
 so they are now named by how they are shared.
 
 The benchmarks show the difference (16-core x86_64, criterion estimates from
-one run, see `benches/records/bench-3_0_0.txt`, where unsync is still called
-lockless). Results vary between runs on
+one run, see `benches/records/bench-3_0_0.txt`). Results vary between runs on
 this machine, often by 10-30% and more with 14 readers, so only large
-differences are meaningful.
+differences are meaningful. Each benchmark times only the lock: taking and
+dropping a guard (including any wait for it), and for writes a tiny update.
 
-`rguard_uncontended/*`: time to take a read guard with no other threads using
-the lock. This is the baseline cost of a read:
+`rguard_uncontended/*`: a read with no other threads using the lock, the
+baseline cost of a read:
 
-| unsync | sync   | `parking_lot::RwLock` |
-|----------|--------|-----------------------|
-| 5.6 ns   | 9.6 ns | 12 ns                 |
+| unsync | sync  | `parking_lot::RwLock` |
+|--------|-------|-----------------------|
+| 5.6 ns | 14 ns | 13 ns                 |
 
-The rest run N background threads reading nonstop.
+The rest run N background threads reading.
 
-`rguard_no_writer/*`: time to take a read guard while nothing writes, which
-shows how reads scale with concurrent readers:
+`rguard_no_writer/*`: a read while N threads read nonstop and nothing writes,
+which shows how reads scale with concurrent readers:
 
-| N readers | unsync | sync   | `parking_lot::RwLock` |
-|-----------|----------|--------|-----------------------|
-| 1         | 5.8 ns   | 9.9 ns | 45 ns                 |
-| 6         | 8.1 ns   | 14 ns  | 1.4 µs                |
-| 14        | 13 ns    | 16 ns  | 2.6 µs                |
+| N readers | unsync | sync  | `parking_lot::RwLock` |
+|-----------|--------|-------|-----------------------|
+| 2         | 7.2 ns | 18 ns | 314 ns                |
+| 14        | 13 ns  | 35 ns | 2.8 µs                |
 
-`rguard/*`: time to take a read guard, with 1 more thread writing nonstop:
+`rguard_contention/*` and `wguard_contention/*`: a read, or a write, while N
+threads read nonstop and (for reads) 1 more thread writes nonstop, so the lock
+is under maximum contention:
 
-| N readers | unsync | sync       | `parking_lot::RwLock` |
-|-----------|----------|------------|-----------------------|
-| 1         | 18 ns    | 138 ns     | 727 ns                |
-| 6         | 13 ns    | 71 ns      | 1.4 µs                |
-| 14        | 14 ns    | 28-74 ns¹  | 3.5 µs                |
+| N readers | read: unsync | sync   | `RwLock` | write: unsync | sync   | `RwLock` |
+|-----------|--------------|--------|----------|---------------|--------|----------|
+| 2         | 20 ns        | 185 ns | 1.2 µs   | 493 ns        | 191 ns | 78 ns    |
+| 14        | 18 ns        | 55 ns  | 5.6 µs   | 4.7 µs        | 1.4 µs | 3.4 µs   |
 
-¹ Ranged from 28 to 74 ns over 6 runs on this machine: 16 busy threads fill
-every core, including 2 low-power cores that don't share the L3 cache, so
-results depend on where the OS places threads.
+`rguard_work/*` and `wguard_work/*`: the same, but every thread holds each
+guard and thinks between guards for a simulated time (readers hold 1-2 µs and
+think 1-5 µs, the writer holds 2-10 µs and thinks 10-100 µs), closer to a real
+read-heavy workload. Timing costs about 40 ns of each number, the same for
+every variant:
 
-`wguard/*`: time to take a write guard and apply an update (single writer):
+| N readers | read: unsync | sync   | `RwLock` | write: unsync | sync     | `RwLock` |
+|-----------|--------------|--------|----------|---------------|----------|----------|
+| 2         | 45 ns        | 58 ns  | 815 ns   | 179 ns        | 159 ns   | 2.4 µs   |
+| 14        | 88 ns        | 100 ns | 3.2 µs   | 1.3 µs        | 4.4 µs¹  | 35 µs    |
 
-| N readers | unsync | sync   | `parking_lot::RwLock` |
-|-----------|----------|--------|-----------------------|
-| 1         | 247 ns   | 131 ns | 33 ns                 |
-| 6         | 1.3 µs   | 357 ns | 487 ns                |
-| 14        | 3.8 µs   | 1.1 µs | 3.8 µs                |
+¹ Varied from 0.8 to 11 µs within the run. Likely because a writer that runs
+out of spins while it waits for a reader sleeps, and on Linux even a short
+sleep takes about 50 µs, while most writes take about 1 µs. Not yet verified.
 
-With nothing writing, unsync and sync reads stay within about 2x of their
-uncontended cost as readers are added, since readers rarely share a cache
-line, while a plain `RwLock`'s readers all contend on one lock word: from 45 ns
-with 1 background reader to 2.6 µs with 14. With a writer, unsync reads stay
-flat. Sync reads cost more, since every swap moves readers to the other table,
-whose cache lines the writer has just used, but they never wait on the writer.
-N = 1 is the slowest for sync because with only 1 reader in its way the writer
-swaps the tables nonstop; real read-heavy workloads write far less often. The
-price is paid by the writer, which must apply every update twice and wait for
-readers to leave the table it is about to update.
+Unsync and sync reads never wait on the writer, so with work they stay within
+about 100 ns while a plain `RwLock`'s readers wait out the writer's holds, and
+its writer waits out every reader's. Without a writer, unsync and sync reads
+also scale with readers, since readers rarely share a cache line, while a
+plain `RwLock`'s readers all contend on one lock word. Under maximum
+contention the price is paid by the writer, which must apply every update
+twice and wait for readers to leave the table it is about to update. Sync
+reads pay a few ns for their reader count (and a fence, see "Loom" below).
 
 The cost of minimizing contention is:
 1. Memory - Internally there are 2 copies of the underlying type the user
