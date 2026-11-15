@@ -33,28 +33,59 @@ There are 2 flavors/modules:
    read-modify-write, which lockless reads avoid. You still cannot gain direct
    write access to the underlying table due to the need to keep them identical.
 
-The benchmarks show the difference. Each runs N background threads reading
-nonstop (16-core x86_64, criterion means, see `benches/records/bench-3_0_0.txt`).
+The benchmarks show the difference (16-core x86_64, criterion estimates from
+one run, see `benches/records/bench-3_0_0.txt`). Results vary between runs on
+this machine, often by 10-30% and more with 14 readers, so only large
+differences are meaningful.
 
-`rguard/*`: time to take a read guard, with 1 more thread writing nonstop:
+`rguard_uncontended/*`: time to take a read guard with no other threads using
+the lock. This is the baseline cost of a read:
+
+| lockless | sync   | `parking_lot::RwLock` |
+|----------|--------|-----------------------|
+| 5.6 ns   | 9.6 ns | 12 ns                 |
+
+The rest run N background threads reading nonstop.
+
+`rguard_no_writer/*`: time to take a read guard while nothing writes, which
+shows how reads scale with concurrent readers:
 
 | N readers | lockless | sync   | `parking_lot::RwLock` |
 |-----------|----------|--------|-----------------------|
-| 1         | 19 ns    | 150 ns | 322 ns                |
-| 6         | 15 ns    | 696 ns | 2.4 µs                |
-| 14        | 17 ns    | 3.6 µs | 6.1 µs                |
+| 1         | 5.8 ns   | 9.9 ns | 45 ns                 |
+| 6         | 8.1 ns   | 14 ns  | 1.4 µs                |
+| 14        | 13 ns    | 16 ns  | 2.6 µs                |
+
+`rguard/*`: time to take a read guard, with 1 more thread writing nonstop:
+
+| N readers | lockless | sync       | `parking_lot::RwLock` |
+|-----------|----------|------------|-----------------------|
+| 1         | 18 ns    | 138 ns     | 727 ns                |
+| 6         | 13 ns    | 71 ns      | 1.4 µs                |
+| 14        | 14 ns    | 28-74 ns¹  | 3.5 µs                |
+
+¹ Ranged from 28 to 74 ns over 6 runs on this machine: 16 busy threads fill
+every core, including 2 low-power cores that don't share the L3 cache, so
+results depend on where the OS places threads.
 
 `wguard/*`: time to take a write guard and apply an update (single writer):
 
 | N readers | lockless | sync   | `parking_lot::RwLock` |
 |-----------|----------|--------|-----------------------|
-| 1         | 194 ns   | 128 ns | 25 ns                 |
-| 6         | 1.5 µs   | 928 ns | 604 ns                |
-| 14        | 3.7 µs   | 5.0 µs | 6.0 µs                |
+| 1         | 247 ns   | 131 ns | 33 ns                 |
+| 6         | 1.3 µs   | 357 ns | 487 ns                |
+| 14        | 3.8 µs   | 1.1 µs | 3.8 µs                |
 
-Lockless reads stay flat as readers are added, and sync reads stay ahead of a
-plain `RwLock` since they never wait on the writer. The price is paid by the
-writer, which must wait for readers to leave the table it is about to update.
+With nothing writing, lockless and sync reads stay within about 2x of their
+uncontended cost as readers are added, since readers rarely share a cache
+line, while a plain `RwLock`'s readers all contend on one lock word: from 45 ns
+with 1 background reader to 2.6 µs with 14. With a writer, lockless reads stay
+flat. Sync reads cost more, since every swap moves readers to the other table,
+whose cache lines the writer has just used, but they never wait on the writer.
+N = 1 is the slowest for sync because with only 1 reader in its way the writer
+swaps the tables nonstop; real read-heavy workloads write far less often. The
+price is paid by the writer, which must apply every update twice and wait for
+readers to leave the table it is about to update.
 
 The cost of minimizing contention is:
 1. Memory - Internally there are 2 copies of the underlying type the user
@@ -177,6 +208,7 @@ tests/tests_script.sh for examples):
 [LLVM Sanitizers](https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html)
 
 [Miri](https://github.com/rust-lang/miri)
+
 ### Loom
 
 Most bugs in this crate would be races between readers and the writer that
