@@ -35,7 +35,7 @@ use slab::Slab;
 use std::fmt;
 
 struct TableAndEpoch<T> {
-    table: AtomicPtr<T>,
+    table: AtomicPtr<TrackedCell<T>>,
     epoch: AtomicUsize,
 }
 
@@ -62,8 +62,10 @@ struct Reader<T> {
 
 /// Guard used for obtaining const access to the active table.
 pub struct AsLockReadGuard<'r, T> {
-    // Read by callers when dereferenceing the table.
-    active_table: &'r T,
+    // Read by callers when dereferenceing the table. Tracked so that loom can
+    // check that the Writer never mutates it at the same time (see
+    // `TrackedCell`).
+    active_table: TrackedRef<'r, T>,
 
     // Incremented on Drop.
     epoch: &'r AtomicUsize,
@@ -81,8 +83,11 @@ struct Writer<T> {
     // because Readers hold pointers into the tables. Moving or swapping a
     // `Box` asserts unique access to its contents, which would invalidate
     // those pointers (undefined behavior, caught by Miri).
-    active_table: *mut T,
-    standby_table: *mut T,
+    //
+    // Each table is a `TrackedCell`, so that loom can check that readers and
+    // the Writer never use the same one at once.
+    active_table: *mut TrackedCell<T>,
+    standby_table: *mut TrackedCell<T>,
 
     // Log of operations to be performed on the second table.
     //
@@ -106,8 +111,19 @@ struct Writer<T> {
     // pointing to the standby table.
     //
     // {reader_key : first_epoch_after_swap}.
-    blocking_readers: std::collections::HashMap<usize, usize>,
+    blocking_readers: BlockingReaders,
 }
+
+/// A fixed hasher instead of std's random one, so the map is iterated in the
+/// same order every time. Each entry visited is an atomic load, and loom needs
+/// every execution of a model to perform the same loads in the same order. The
+/// keys are our own slab indices, so the hash flooding protection a random
+/// hasher gives isn't needed.
+type BlockingReaders = std::collections::HashMap<
+    usize,
+    usize,
+    std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
+>;
 
 /// Public primitive for building lockess `active_standby` data structures. Give
 /// users both read and write access to the tables.
@@ -135,6 +151,11 @@ pub struct AsLockHandle<T> {
 /// Writer.
 pub struct AsLockWriteGuard<'w, T> {
     writer: MutexGuard<'w, Writer<T>>,
+
+    // The standby table. `write` waited for all readers to leave it, and none
+    // can start using it until the swap in `drop`, so this is the only
+    // reference to it.
+    standby_table: TrackedMut<'w, T>,
 }
 
 impl<T> Reader<T> {
@@ -176,7 +197,9 @@ impl<T> Reader<T> {
         // Writer.
         let active_table = unsafe { &*table.load(Ordering::SeqCst) };
         AsLockReadGuard {
-            active_table,
+            // SAFETY: See above: the epoch keeps the Writer from mutating this
+            // table until the guard is dropped.
+            active_table: unsafe { active_table.read() },
             epoch,
         }
     }
@@ -206,6 +229,8 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
     /// Update the epoch counter to notify the Writer that we are done using the
     /// active table and so it is available for use as the new standby table.
     fn drop(&mut self) {
+        // The writer may mutate the table as soon as the epoch says we're done.
+        self.active_table.end();
         let old_epoch = self.epoch.load(Ordering::Acquire);
         debug_assert_eq!(old_epoch % 2, 1);
         self.epoch.store(old_epoch + 1, Ordering::Release);
@@ -215,13 +240,13 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
 impl<T> std::ops::Deref for AsLockReadGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        self.active_table
+        &self.active_table
     }
 }
 
 impl<T: fmt::Debug> fmt::Debug for AsLockReadGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.active_table.fmt(f)
+        (**self).fmt(f)
     }
 }
 
@@ -249,11 +274,11 @@ impl<T> Writer<T> {
     /// enforce.
     pub fn from_identical(t1: T, t2: T) -> Writer<T> {
         Writer {
-            active_table: Box::into_raw(Box::new(t1)),
-            standby_table: Box::into_raw(Box::new(t2)),
+            active_table: Box::into_raw(Box::new(TrackedCell::new(t1))),
+            standby_table: Box::into_raw(Box::new(TrackedCell::new(t2))),
             ops_to_replay: vec![],
             readers: Arc::new(Mutex::new(Slab::with_capacity(1024))),
-            blocking_readers: std::collections::HashMap::new(),
+            blocking_readers: BlockingReaders::default(),
         }
     }
 
@@ -278,11 +303,13 @@ impl<T> Writer<T> {
         }
     }
 
-    /// Shared access to the standby table.
-    fn standby_ref(&self) -> &T {
-        // SAFETY: The pointer is valid for the Writer's lifetime. Only the
-        // Writer mutates the tables, and it can't while this borrow is alive.
-        unsafe { &*self.standby_table }
+    /// Shared access to the standby table, while no `AsLockWriteGuard` exists
+    /// (a write guard reads it through its own handle instead).
+    fn standby_ref(&self) -> TrackedRef<'_, T> {
+        // SAFETY: The pointer is valid for the Writer's lifetime. Only an
+        // AsLockWriteGuard mutates the standby table, and none exists while
+        // this borrow of the Writer is alive.
+        unsafe { (*self.standby_table).read() }
     }
 
     /// Hangs until the standby table is free of `AsLockReadGuards` which point to it.
@@ -324,7 +351,7 @@ where
         f.debug_struct("Writer")
             .field("num_readers", &self.readers.lock().len())
             .field("ops_to_replay", &self.ops_to_replay.len())
-            .field("standby_table", self.standby_ref())
+            .field("standby_table", &*self.standby_ref())
             .finish()
     }
 }
@@ -377,16 +404,19 @@ impl<T> AsLockHandle<T> {
 
         // SAFETY: The pointer is valid for the Writer's lifetime, we hold the
         // Writer lock, and no AsLockReadGuard points to the standby table.
-        let standby_table = unsafe { &mut *writer.standby_table };
+        let mut standby_table = unsafe { (*writer.standby_table).write() };
 
         // Bring the standby table up to date, it should now match the active
         // table.
         for op in writer.ops_to_replay.drain(..) {
-            op(standby_table);
+            op(&mut standby_table);
         }
         writer.ops_to_replay.clear();
 
-        AsLockWriteGuard { writer: mg }
+        AsLockWriteGuard {
+            writer: mg,
+            standby_table,
+        }
     }
 }
 
@@ -439,7 +469,7 @@ where
             // No nead to `await_standby_table_free` since this is a read, so
             // doesn't interfere with other readers, and is under the write
             // lock, so protected from data races.
-            .field("standby_table", writer.standby_ref())
+            .field("standby_table", &*writer.standby_ref())
             .field("active_table", &*self.read())
             .finish()
     }
@@ -459,20 +489,9 @@ impl<T> AsLockWriteGuard<'_, T> {
         &'a mut self,
         mut update: impl UpdateTables<'a, T, R> + 'static + Sized + Send,
     ) -> R {
-        // Explicitly cast MutexGuard into Writer in order for split borrowing
-        // to work. Without this line the compiler thinks that the borrow of
-        // standby_table and ops_to_replay are conflicting mutable borrows
-        // https://doc.rust-lang.org/nomicon/borrow-splitting.html
-        let writer: &mut Writer<_> = &mut self.writer;
+        let res = update.apply_first(&mut self.standby_table);
 
-        // SAFETY: An AsLockWriteGuard only exists once `write` has waited for
-        // all AsLockReadGuards to leave the standby table, and the tables
-        // aren't swapped again until it's dropped. It also holds the Writer
-        // lock, so this is the only reference to the standby table.
-        let standby_table = unsafe { &mut *writer.standby_table };
-        let res = update.apply_first(standby_table);
-
-        writer.ops_to_replay.push(Box::new(move |table| {
+        self.writer.ops_to_replay.push(Box::new(move |table| {
             update.apply_second(table);
         }));
 
@@ -488,8 +507,7 @@ impl<T> AsLockWriteGuard<'_, T> {
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
     ) -> R {
-        // SAFETY: See `update_tables`.
-        let res = update(unsafe { &mut *self.writer.standby_table });
+        let res = update(&mut self.standby_table);
 
         self.writer.ops_to_replay.push(Box::new(move |table| {
             update(table);
@@ -501,6 +519,9 @@ impl<T> AsLockWriteGuard<'_, T> {
 
 impl<T> Drop for AsLockWriteGuard<'_, T> {
     fn drop(&mut self) {
+        // Readers may use the table as soon as the tables are swapped.
+        self.standby_table.end();
+
         // Explicitly cast mg into the InnerWriter that it guards in order for
         // split borrowing to work. Without this line the compiler thinks that
         // the usage of readers and blocking_readers are conflicting mutable borrows
@@ -541,7 +562,7 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
 impl<T> std::ops::Deref for AsLockWriteGuard<'_, T> {
     type Target = T;
     fn deref(&self) -> &Self::Target {
-        self.writer.standby_ref()
+        &self.standby_table
     }
 }
 
@@ -553,7 +574,7 @@ where
         f.debug_struct("AsLockWriteGuard")
             .field("num_readers", &self.writer.readers.lock().len())
             .field("ops_to_replay", &self.writer.ops_to_replay.len())
-            .field("standby_table", self.writer.standby_ref())
+            .field("standby_table", &**self)
             .finish()
     }
 }

@@ -47,43 +47,13 @@ mod loom_tests {
     }
 
     #[test]
-    fn lockless_single_thread() {
-        loom::model(|| {
-            let table = AsLockHandle::<i32>::from_identical(1, 1);
-            {
-                let mut wg = table.write();
-                wg.update_tables(AddOne {});
-            }
-
-            let val;
-            {
-                let table = table.clone();
-                val = thread::spawn(move || *table.read()).join().unwrap();
-            }
-
-            {
-                let mut wg = table.write();
-                wg.update_tables(AddOne {});
-            }
-
-            assert_eq!(val, 2);
-
-            {
-                let table = table.clone();
-                let val = thread::spawn(move || *table.read()).join().unwrap();
-                assert_eq!(val, 3);
-            }
-        });
-    }
-
-    #[test]
     fn lockless_multi_thread() {
-        // Loom requires models to be deterministic. Without CondVar to
-        // determine the actual order of execution, we can't promise the order
-        // that spawned threads will run in. In this example, either the writer
-        // or reader could run before the other. Loom catches this because the
-        // epoch counter shows a different value when trying to claim a
-        // AsLockWriteGuard. https://github.com/tokio-rs/loom/issues/233.
+        // The condvars force one specific order: the reader takes a guard while
+        // the writer holds its write guard, then the writer keeps writing while
+        // the reader holds on. Loom doesn't need them (see
+        // `lockless_concurrent_reads_and_writes`, which lets threads race).
+        // Without them, loom would also explore orders where these assertions
+        // don't hold.
         loom::model(|| {
             let table = AsLockHandle::<i32>::from_identical(0, 0);
 
@@ -201,6 +171,37 @@ mod loom_tests {
         sync_multi_thread(2);
     }
 
+    // Like `sync_multi_thread`: reads race the writer, instead of being
+    // sequenced with condvars as in `lockless_multi_thread`.
+    #[test]
+    fn lockless_concurrent_reads_and_writes() {
+        bounded_model(|| {
+            let table = AsLockHandle::<i32>::from_identical(1, 1);
+            table.write().update_tables(AddOne {});
+
+            let table2 = table.clone();
+            let writer_handle = thread::spawn(move || {
+                {
+                    let mut wg = table2.write();
+                    wg.update_tables(AddOne {});
+                    wg.update_tables(AddOne {});
+                }
+                table2.write().update_tables(SetZero {});
+            });
+
+            let table2 = table.clone();
+            let reader_handle = thread::spawn(move || {
+                assert_eq!(*table2.read() % 2, 0);
+            });
+
+            assert_eq!(*table.read() % 2, 0);
+
+            assert!(writer_handle.join().is_ok());
+            assert!(reader_handle.join().is_ok());
+            assert_eq!(*table.read(), 0);
+        });
+    }
+
     // A read guard that outlives a swap is left on the standby table, so the
     // next write, on another thread, must wait for it before mutating that
     // table. This is the wait that protects readers; the other models mostly
@@ -234,6 +235,27 @@ mod loom_tests {
     #[test]
     fn sync_write_waits_for_reader_two_shards() {
         sync_write_waits_for_reader(2);
+    }
+
+    // As `sync_write_waits_for_reader`.
+    #[test]
+    fn lockless_write_waits_for_reader() {
+        bounded_model(|| {
+            let table = AsLockHandle::<i32>::from_identical(1, 1);
+            let rg = table.read();
+            table.write().update_tables(AddOne {});
+
+            let table2 = table.clone();
+            let writer_handle = thread::spawn(move || {
+                table2.write().update_tables(AddOne {});
+            });
+
+            assert_eq!(*rg, 1);
+            drop(rg);
+
+            assert!(writer_handle.join().is_ok());
+            assert_eq!(*table.read(), 3);
+        });
     }
 
     // A sync read guard is `Send`, so it may be dropped on a thread with a

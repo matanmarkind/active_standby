@@ -177,3 +177,29 @@ tests/tests_script.sh for examples):
 [LLVM Sanitizers](https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html)
 
 [Miri](https://github.com/rust-lang/miri)
+### Loom
+
+Most bugs in this crate would be races between readers and the writer that
+show up once in millions of runs, if at all, on the machine running the
+tests. [loom](https://crates.io/crates/loom) finds them by running small
+models (`tests/loom.rs`) under every interleaving of their threads, up to a
+bound, and failing if two accesses to the same memory aren't ordered by
+happens-before.
+
+Loom only sees accesses made through its own types, though, and both
+primitives hand out plain references into tables it knows nothing about. So
+the code tells loom about them by hand (see `src/types.rs`):
+
+- `TrackedCell`: each table's data can only be reached through a handle that,
+  under loom, holds a read or write access on a loom `UnsafeCell<()>` for as
+  long as it can touch the table. This is what lets loom see a reader and the
+  writer using the same table at once, which is the bug the rest of the code
+  exists to prevent. Outside loom the handle is just a reference.
+- `loom_seq_cst_fence`: `sync::AsLock` relies on its `SeqCst` accesses forming
+  a single total order. Loom treats `SeqCst` accesses as `AcqRel`, but does
+  model `SeqCst` fences, so under loom a fence stands in for that order.
+
+What loom can't check: whether the `SeqCst` accesses in `sync::AsLock` are
+really needed (that rests on the argument in `AsLock::read`), and some
+behaviors of the C++ memory model it doesn't explore (see loom's README). The
+multi-thread models also bound preemptions to finish in reasonable time.
