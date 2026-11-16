@@ -125,7 +125,8 @@ macro_rules! generate_unsync_aslockhandle {
 
         // Not derived: `#[derive(Default)]` would require every type parameter
         // to be `Default` (e.g. `T` for `Vec<T>`), while this only requires
-        // the underlying table to be.
+        // what the primitive's `Default` does: that the underlying table be
+        // `Default + Clone`.
         impl$(< $($Inner),* >)? Default for AsLockHandle$(< $($Inner),* >)?
         where
             AsLockHandleAlias$(< $($Inner),* >)?: Default,
@@ -303,7 +304,8 @@ macro_rules! generate_sync_aslock {
 
         // Not derived: `#[derive(Default)]` would require every type parameter
         // to be `Default` (e.g. `T` for `Vec<T>`), while this only requires
-        // the underlying table to be.
+        // what the primitive's `Default` does: that the underlying table be
+        // `Default + Clone`.
         impl$(< $($Inner),* >)? Default for AsLock$(< $($Inner),* >)?
         where
             AsLockAlias$(< $($Inner),* >)?: Default,

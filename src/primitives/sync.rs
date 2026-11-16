@@ -415,10 +415,13 @@ where
 
 impl<T> Default for AsLock<T>
 where
-    T: Default,
+    T: Default + Clone,
 {
+    /// Clones one `T::default()` rather than calling it twice, because two
+    /// defaults can differ: each `HashMap::default()` gets its own random
+    /// hasher, so the two tables would iterate in different orders.
     fn default() -> AsLock<T> {
-        Self::from_identical(T::default(), T::default())
+        Self::new(T::default())
     }
 }
 
