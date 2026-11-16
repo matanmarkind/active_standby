@@ -319,16 +319,34 @@ macro_rules! generate_sync_aslock {
     }
 }
 
-/// Check that both tables equal the expected value.
+/// Check that both tables equal the expected value, and that they are
+/// identical to each other as far as `Debug` can tell.
+///
+/// `==` alone isn't enough: two hash maps with different hashers are `==`,
+/// but iterate in different orders, so readers would see the order change from
+/// one write to the next. `Debug` prints the elements in iteration order.
 #[macro_export]
 macro_rules! assert_tables_eq {
-    ($table:expr, $expected:expr) => {
-        assert_eq!(*$table.read(), $expected);
-        // Triggers replaying the ops on the second table and seeing that it
-        // is updated appropriately and that the AsLockWriteGuard's view
-        // matches the expectation.
-        assert_eq!(*$table.write(), $expected);
+    ($table:expr, $expected:expr) => {{
+        let table = &$table;
+        assert_eq!(*table.read(), $expected);
+        {
+            // Triggers replaying the ops on the second table and seeing that
+            // it is updated appropriately and that the AsLockWriteGuard's view
+            // matches the expectation.
+            let wg = table.write();
+            assert_eq!(*wg, $expected);
+            // Readers still see the first table while the guard is held, so
+            // both tables can be compared directly. The read guard is dropped
+            // first, before the swap.
+            let rg = table.read();
+            assert_eq!(
+                format!("{:?}", &*wg),
+                format!("{:?}", &*rg),
+                "the two tables diverged (standby, then active)"
+            );
+        }
         // Check read from the second table.
-        assert_eq!(*$table.read(), $expected);
-    };
+        assert_eq!(*table.read(), $expected);
+    }};
 }
