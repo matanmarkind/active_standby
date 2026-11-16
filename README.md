@@ -16,81 +16,45 @@ There are 2 ways to use this crate:
    API similar to `RwLock<T>`; writers can directly call to methods without
    having to provide a mutator function.
 
-There are 2 flavors/modules:
-1. Unsync - the performance variant. This centers around the `AsLockHandle`,
-   which is conceptually similar to `Arc<RwLock>`, but requires a separate
-   `AsLockHandle` per thread/task (it is `Send` but not `Sync`, hence the name),
-   and reads are not reentrant. In exchange, readers share no writable memory, so read
-   throughput scales with the number of cores.
-2. Sync - the convenience variant. This centers around using an `AsLock`, which
-   is `Sync` and is meant to feel like a `RwLock`: put it in an `Arc` (or a
-   `static`) and call `read()` from anywhere. Use this when you can't pass a
-   handle to each thread/task. Like unsync, reads never block on a writer.
-   Readers announce themselves on a per-thread, cache padded shard of the
-   reader count (one shard per core by default, see `AsLock::with_shards`), so
-   concurrent readers rarely touch the same cache line and reads scale with the
-   number of cores. Taking and dropping a read guard still each cost an atomic
-   read-modify-write, which unsync reads avoid. You still cannot gain direct
-   write access to the underlying table due to the need to keep them identical.
+Use the `sync` module. Its `AsLock` is `Sync` and is meant to feel like a
+`RwLock`: put it in an `Arc` (or a `static`) and call `read()` from anywhere.
+Reads never block on a writer, and scale with the number of cores, since
+readers announce themselves on a per-thread, cache padded shard of the reader
+count (one shard per core by default, see `AsLock::with_shards`). You cannot
+gain direct write access to the underlying table, due to the need to keep the
+two tables identical.
 
-Before 3.0.0, unsync was named lockless. Both flavors' reads are lock free,
-so they are now named by how they are shared.
+The crate also has an `unsync` module, whose `AsLockHandle` needs a separate
+handle per thread/task (it is `Send` but not `Sync`, hence the name) and
+whose reads are not reentrant. In exchange it makes stronger promises, such as
+wait-free reads. See [benches/README.md](benches/README.md#why-keep-unsync) for
+when it's worth it. Before 3.0.0, unsync was named lockless.
 
-The benchmarks show the difference (16-core x86_64, criterion estimates from
-one run, see `benches/records/bench-3_0_0.txt`). Results vary between runs on
-this machine, often by 10-30% and more with 14 readers, so only large
-differences are meaningful. Each benchmark times only the lock: taking and
-dropping a guard (including any wait for it), and for writes a tiny update.
+The benchmarks below (16-core x86_64) have every thread hold each guard and
+think between guards for a simulated time (readers hold 1-2 µs and think 1-5
+µs, the writer holds 2-10 µs and thinks 10-100 µs), with N threads reading and
+1 writing. They time only taking and dropping a guard. Each cell is the range
+over 4 runs, since this machine is noisy. [`left-right`](https://crates.io/crates/left-right)
+is a crate with the same objectives, which offers `!Sync` read handles. See
+[benches/README.md](benches/README.md) for the other benchmarks and details.
 
-`rguard_uncontended/*`: a read with no other threads using the lock, the
-baseline cost of a read:
+Read:
 
-| unsync | sync  | `parking_lot::RwLock` |
-|--------|-------|-----------------------|
-| 5.6 ns | 14 ns | 13 ns                 |
+| N readers | unsync   | sync      | `left-right` | `parking_lot::RwLock` |
+|-----------|----------|-----------|--------------|-----------------------|
+| 2         | 31–45 ns | 40–58 ns  | 37–50 ns     | 735–815 ns            |
+| 14        | 54–88 ns | 74–100 ns | 71–105 ns    | 2–3.2 µs              |
 
-The rest run N background threads reading.
+Write:
 
-`rguard_no_writer/*`: a read while N threads read nonstop and nothing writes,
-which shows how reads scale with concurrent readers:
+| N readers | unsync     | sync        | `left-right` | `parking_lot::RwLock` |
+|-----------|------------|-------------|--------------|-----------------------|
+| 2         | 149–184 ns | 134–159 ns  | 155–379 ns   | 2.4–2.6 µs            |
+| 14        | 0.8–2.3 µs | 0.54–5.1 µs | 1–2 µs       | 24–120 µs             |
 
-| N readers | unsync | sync  | `parking_lot::RwLock` |
-|-----------|--------|-------|-----------------------|
-| 2         | 7.2 ns | 18 ns | 314 ns                |
-| 14        | 13 ns  | 35 ns | 2.8 µs                |
-
-`rguard_contention/*` and `wguard_contention/*`: a read, or a write, while N
-threads read nonstop and (for reads) 1 more thread writes nonstop, so the lock
-is under maximum contention:
-
-| N readers | read: unsync | sync   | `RwLock` | write: unsync | sync   | `RwLock` |
-|-----------|--------------|--------|----------|---------------|--------|----------|
-| 2         | 20 ns        | 185 ns | 1.2 µs   | 493 ns        | 191 ns | 78 ns    |
-| 14        | 18 ns        | 55 ns  | 5.6 µs   | 4.7 µs        | 1.4 µs | 3.4 µs   |
-
-`rguard_work/*` and `wguard_work/*`: the same, but every thread holds each
-guard and thinks between guards for a simulated time (readers hold 1-2 µs and
-think 1-5 µs, the writer holds 2-10 µs and thinks 10-100 µs), closer to a real
-read-heavy workload. Timing costs about 40 ns of each number, the same for
-every variant:
-
-| N readers | read: unsync | sync   | `RwLock` | write: unsync | sync     | `RwLock` |
-|-----------|--------------|--------|----------|---------------|----------|----------|
-| 2         | 45 ns        | 58 ns  | 815 ns   | 179 ns        | 159 ns   | 2.4 µs   |
-| 14        | 88 ns        | 100 ns | 3.2 µs   | 1.3 µs        | 4.4 µs¹  | 35 µs    |
-
-¹ Varied from 0.8 to 11 µs within the run. Likely because a writer that runs
-out of spins while it waits for a reader sleeps, and on Linux even a short
-sleep takes about 50 µs, while most writes take about 1 µs. Not yet verified.
-
-Unsync and sync reads never wait on the writer, so with work they stay within
-about 100 ns while a plain `RwLock`'s readers wait out the writer's holds, and
-its writer waits out every reader's. Without a writer, unsync and sync reads
-also scale with readers, since readers rarely share a cache line, while a
-plain `RwLock`'s readers all contend on one lock word. Under maximum
-contention the price is paid by the writer, which must apply every update
-twice and wait for readers to leave the table it is about to update. Sync
-reads pay a few ns for their reader count (and a fence, see "Loom" below).
+Reads never wait on the writer, so they stay within about 100 ns, while a
+plain `RwLock`'s readers wait out the writer's holds and its writer waits out
+every reader's.
 
 The cost of minimizing contention is:
 1. Memory - Internally there are 2 copies of the underlying type the user
@@ -103,8 +67,8 @@ The cost of minimizing contention is:
 
 ### Example
 Example of the 3 usage patterns: build your own wrapper, use prebuilt
-collections, and use the primitives. Each of these can be done with both sync
-and unsync.
+collections, and use the primitives. Each of these can also be done with
+unsync.
 ```rust
 use std::thread::sleep;
 use std::time::Duration;
@@ -116,7 +80,7 @@ use std::sync::Arc;
 mod wrapper {
     use active_standby::UpdateTables;
 
-    active_standby::generate_unsync_aslockhandle!(i32);
+    active_standby::generate_sync_aslock!(i32);
 
     struct AddOne {}
 
@@ -139,8 +103,8 @@ mod wrapper {
 }
 
 pub fn run_wrapper() {
-    let table = wrapper::AsLockHandle::new(0);
-    let table2 = table.clone();
+    let table = Arc::new(wrapper::AsLock::new(0));
+    let table2 = Arc::clone(&table);
 
     let handle = std::thread::spawn(move || {
         while *table2.read() != 1 {

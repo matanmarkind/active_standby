@@ -16,19 +16,20 @@
 //!    API similar to `RwLock<T>`; writers can directly call to methods without
 //!    having to provide a mutator function.
 //!
-//! There are 2 flavors/modules:
-//! 1. Unsync - this variant trades off increased performance against changing the
-//!    API to be less like a `RwLock`. This centers around the `AsLockHandle`, which
-//!    is conceptually similar to `Arc<RwLock>` (requires a separate `AsLockHandle`
-//!    per thread/task: it is `Send` but not `Sync`, hence the name). Named
-//!    `lockless` before 3.0.0.
-//! 2. Sync - this centers around using an `AsLock`, which is meant to feel like a
-//!    `RwLock`: it is `Sync`, so it can be shared via `Arc` without a handle per
-//!    thread/task. Readers announce themselves on a per-thread shard of the
-//!    reader count, so reads scale with the number of cores, though each read
-//!    still costs an atomic RMW that unsync reads avoid. The main difference
-//!    from a `RwLock` is that you still cannot gain direct write access to the
-//!    underlying table due to the need to keep them identical.
+//! Use the [`sync`] module. Its `AsLock` is `Sync` and is meant to feel like a
+//! `RwLock`: put it in an `Arc` (or a `static`) and call `read()` from
+//! anywhere. Reads never block on a writer, and scale with the number of
+//! cores, since readers announce themselves on a per-thread, cache padded
+//! shard of the reader count (one shard per core by default, see
+//! `AsLock::with_shards`). You cannot gain direct write access to the
+//! underlying table, due to the need to keep the two tables identical.
+//!
+//! The crate also has an [`unsync`] module, whose `AsLockHandle` needs a
+//! separate handle per thread/task (it is `Send` but not `Sync`, hence the
+//! name) and whose reads are not reentrant. In exchange it makes stronger
+//! promises, such as wait-free reads. See
+//! [benches/README.md](https://github.com/matanmarkind/active_standby/blob/main/benches/README.md#why-keep-unsync)
+//! for when it's worth it. Before 3.0.0, unsync was named lockless.
 //!
 //! The cost of minimizing contention is:
 //! 1. Memory - Internally there are 2 copies of the underlying type the user
@@ -41,8 +42,8 @@
 //!
 //! ### Example
 //! Example of the 3 usage patterns: build your own wrapper, use prebuilt
-//! collections, and use the primitives. Each of these can be done with both
-//! sync and unsync.
+//! collections, and use the primitives. Each of these can also be done with
+//! unsync.
 //! ```rust
 //! use std::thread::sleep;
 //! use std::time::Duration;
@@ -54,7 +55,7 @@
 //! mod wrapper {
 //!     use active_standby::UpdateTables;
 //!
-//!     active_standby::generate_unsync_aslockhandle!(i32);
+//!     active_standby::generate_sync_aslock!(i32);
 //!
 //!     struct AddOne {}
 //!
@@ -77,8 +78,8 @@
 //! }
 //!
 //! pub fn run_wrapper() {
-//!     let table = wrapper::AsLockHandle::new(0);
-//!     let table2 = table.clone();
+//!     let table = Arc::new(wrapper::AsLock::new(0));
+//!     let table2 = Arc::clone(&table);
 //!
 //!     let handle = std::thread::spawn(move || {
 //!         while *table2.read() != 1 {

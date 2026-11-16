@@ -107,6 +107,66 @@ impl Lock for Arc<sync::AsLock> {
     }
 }
 
+/// `left-right`, a crate with the same objectives, which offers `!Sync` read
+/// handles. Each thread gets its own `ReadHandle`. Its `WriteHandle` is single
+/// and not `Clone`, so threads share it behind a mutex, as unsync and sync also
+/// lock for writes. A write is `append` (the tiny update) and, when the guard
+/// is dropped, `publish`.
+struct LeftRight {
+    read: left_right::ReadHandle<i32>,
+    write: Arc<parking_lot::Mutex<left_right::WriteHandle<i32, AddOne>>>,
+}
+
+impl left_right::Absorb<AddOne> for i32 {
+    fn absorb_first(&mut self, _: &mut AddOne, _: &Self) {
+        *self += 1;
+    }
+    fn sync_with(&mut self, first: &Self) {
+        *self = *first;
+    }
+}
+
+impl LeftRight {
+    fn new(t: i32) -> LeftRight {
+        let (write, read) = left_right::new_from_empty::<i32, AddOne>(t);
+        LeftRight {
+            read,
+            write: Arc::new(parking_lot::Mutex::new(write)),
+        }
+    }
+}
+
+struct LeftRightWriteGuard<'a>(parking_lot::MutexGuard<'a, left_right::WriteHandle<i32, AddOne>>);
+
+impl Drop for LeftRightWriteGuard<'_> {
+    fn drop(&mut self) {
+        self.0.publish();
+    }
+}
+
+impl Lock for LeftRight {
+    type ReadGuard<'a> = left_right::ReadGuard<'a, i32>;
+    type WriteGuard<'a> = LeftRightWriteGuard<'a>;
+    const NAME: &'static str = "left_right";
+    fn handle(&self) -> Self {
+        LeftRight {
+            read: self.read.clone(),
+            write: Arc::clone(&self.write),
+        }
+    }
+    fn read(&self) -> Self::ReadGuard<'_> {
+        self.read
+            .enter()
+            .expect("the write handle outlives the benchmark")
+    }
+    fn write(&self) -> Self::WriteGuard<'_> {
+        LeftRightWriteGuard(self.write.lock())
+    }
+    fn update(guard: &mut Self::WriteGuard<'_>) {
+        guard.0.append(AddOne {});
+    }
+}
+
 impl Lock for Arc<RwLock<i32>> {
     type ReadGuard<'a> = parking_lot::RwLockReadGuard<'a, i32>;
     type WriteGuard<'a> = parking_lot::RwLockWriteGuard<'a, i32>;
@@ -215,7 +275,8 @@ const READ_THINK: Range<Duration> = Duration::from_micros(1)..Duration::from_mic
 const WRITE_HOLD: Range<Duration> = Duration::from_micros(2)..Duration::from_micros(10);
 const WRITE_THINK: Range<Duration> = Duration::from_micros(10)..Duration::from_micros(100);
 
-// Each benchmark compares unsync v. sync v. a plain `parking_lot::RwLock`.
+// Each benchmark compares unsync v. sync v. `left-right` (see `LeftRight`) v. a
+// plain `parking_lot::RwLock`.
 // Benchmark ids are `{op}/{variant}/{N}`, with N background reader threads, N
 // in {2, 14}: active_standby is for many concurrent readers.
 //
@@ -416,6 +477,7 @@ fn bench<L: Lock>(c: &mut Criterion, op: Op, num_readers: u64, lock: &L) {
 fn variants(c: &mut Criterion, op: Op, num_readers: u64) {
     bench(c, op, num_readers, &unsync::AsLockHandle::new(1));
     bench(c, op, num_readers, &Arc::new(sync::AsLock::new(1)));
+    bench(c, op, num_readers, &LeftRight::new(1));
     bench(c, op, num_readers, &Arc::new(RwLock::new(1)));
 }
 
