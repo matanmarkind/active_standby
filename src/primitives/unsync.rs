@@ -536,8 +536,11 @@ impl<T> AsLockWriteGuard<'_, T> {
     /// Like `update_tables` but allows the user to pass a closure for
     /// convenience. Only allows return values that own their data.
     ///
-    /// TODO: Consider allowing return values that have lifetimes, this should
-    /// likely be as safe as the explicit `UpdateTables` trait.
+    /// This is deliberate. A return value borrowing the table with the
+    /// guard's lifetime (as `UpdateTables<'a, ..>` allows) can be a `&mut`
+    /// into one table, and writing through it changes only that table, so the
+    /// tables diverge (see the `UpdateTables` docs). The closure API stays
+    /// owned-only rather than widen that opening for a convenience.
     pub fn update_tables_closure<R>(
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
