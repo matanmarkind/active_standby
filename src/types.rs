@@ -422,6 +422,11 @@ mod thread_index_test;
 /// Storing `Arc<T>` elements to avoid keeping two copies of large values is
 /// fine, as long as no update mutates the `T` they point to, and updates only
 /// insert and remove elements.
+///
+/// An update may panic. If it panics partway through updating a table, that
+/// table may be left half-updated, so the lock is poisoned: readers keep the
+/// table they had, and every later `write` panics. A panic while holding the
+/// write guard, but outside an update, doesn't poison the lock.
 pub trait UpdateTables<'a, T, R> {
     fn apply_first(&mut self, table: &'a mut T) -> R;
 

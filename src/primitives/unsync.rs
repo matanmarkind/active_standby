@@ -71,6 +71,10 @@ pub struct AsLockReadGuard<'r, T> {
     epoch: &'r AtomicUsize,
 }
 
+/// The panic message of `write` (and of `update_tables`) on a poisoned lock.
+const POISONED: &str =
+    "AsLockHandle is poisoned: an update panicked partway through, so the two tables may differ";
+
 /// Interface for mutating the state of the system, primarily for updating the
 /// tables.
 struct Writer<T> {
@@ -97,6 +101,17 @@ struct Writer<T> {
     // created, the standby table it points to will still need to have these
     // updates applied to it to keep the tables sychronized.
     ops_to_replay: OpsToReplay<T>,
+
+    // Set while an update is being applied to a table, and cleared once it
+    // returns. It only stays set if the update panicked partway through,
+    // which may leave that table half-updated, so that the two tables differ.
+    // The AsLockWriteGuard then doesn't swap the tables, so readers keep the
+    // active table, which the update never touched, and every later `write`
+    // panics.
+    //
+    // A panic while an AsLockWriteGuard is held, but outside an update,
+    // leaves both tables whole, so it doesn't poison the lock.
+    poisoned: bool,
 
     // List of all readers. Used for:
     // - Creating new readers.
@@ -309,6 +324,7 @@ impl<T> Writer<T> {
             active_table: Box::into_raw(Box::new(TrackedCell::new(t1))),
             standby_table: Box::into_raw(Box::new(TrackedCell::new(t2))),
             ops_to_replay: vec![],
+            poisoned: false,
             readers: Arc::new(Mutex::new(Slab::with_capacity(1024))),
             blocking_readers: BlockingReaders::default(),
         }
@@ -423,6 +439,16 @@ impl<T> AsLockHandle<T> {
     ///    dropped.
     /// 3. Replaying all of the updates that were applied to the last
     ///    `AsLockWriteGuard`.
+    ///
+    /// # Panics
+    ///
+    /// If the lock is poisoned: an earlier update panicked partway through
+    /// updating a table, so the two tables may differ. Readers are unaffected:
+    /// they keep seeing the table from before that update. A panic while
+    /// holding a write guard, but outside an update, doesn't poison the lock.
+    ///
+    /// Replaying the last write guard's updates can also panic, if one of them
+    /// panics on its second application. That poisons the lock too.
     pub fn write(&self) -> AsLockWriteGuard<'_, T> {
         let mut mg = self.writer.lock();
         // Explicitly cast MutexGuard into Writer in order for split borrowing
@@ -430,6 +456,7 @@ impl<T> AsLockHandle<T> {
         // standby_table and ops_to_replay are conflicting mutable borrows
         // https://doc.rust-lang.org/nomicon/borrow-splitting.html
         let writer: &mut Writer<_> = &mut mg;
+        assert!(!writer.poisoned, "{POISONED}");
 
         // Wait until the standby table is free of AsLockReadGuards so it is safe to
         // update. The Acquire loads of `epoch`, here and in
@@ -442,11 +469,13 @@ impl<T> AsLockHandle<T> {
         let mut standby_table = unsafe { (*writer.standby_table).write() };
 
         // Bring the standby table up to date, it should now match the active
-        // table.
+        // table. Poisoned until the replay finishes (see `Writer::poisoned`).
+        writer.poisoned = true;
         for op in writer.ops_to_replay.drain(..) {
             op(&mut standby_table);
         }
         writer.ops_to_replay.clear();
+        writer.poisoned = false;
 
         AsLockWriteGuard {
             writer: mg,
@@ -501,13 +530,17 @@ where
         let writer = self.writer.lock();
         let num_readers = writer.readers.lock().len();
         let num_ops_to_replay = writer.ops_to_replay.len();
-        f.debug_struct("AsLockHandle")
-            .field("num_readers", &num_readers)
-            .field("num_ops_to_replay", &num_ops_to_replay)
-            // No nead to `await_standby_table_free` since this is a read, so
-            // doesn't interfere with other readers, and is under the write
-            // lock, so protected from data races.
-            .field("standby_table", &*writer.standby_ref())
+        let mut d = f.debug_struct("AsLockHandle");
+        d.field("num_readers", &num_readers)
+            .field("num_ops_to_replay", &num_ops_to_replay);
+        if writer.poisoned {
+            // The standby table below may be half-updated.
+            d.field("poisoned", &true);
+        }
+        // No nead to `await_standby_table_free` since this is a read, so
+        // doesn't interfere with other readers, and is under the write lock,
+        // so protected from data races.
+        d.field("standby_table", &*writer.standby_ref())
             .field("active_table", &*self.read())
             .finish()
     }
@@ -523,11 +556,25 @@ impl<T> AsLockWriteGuard<'_, T> {
     /// The update passed in must be valid for 'static because it will outlive
     /// the `AsLockWriteGuard` taking the update, so we can't make any limitations on
     /// it.
+    ///
+    /// If `apply_first` panics, none of this guard's updates are published,
+    /// and the lock is poisoned (see `AsLockHandle::write`).
+    ///
+    /// # Panics
+    ///
+    /// If an earlier update through this guard panicked partway, and the panic
+    /// was caught: the table is already half-updated, so the lock is poisoned.
     pub fn update_tables<'a, R>(
         &'a mut self,
         mut update: impl UpdateTables<'a, T, R> + 'static + Sized + Send,
     ) -> R {
+        // Poisoned until the update returns (see `Writer::poisoned`). Once
+        // poisoned it stays so, even if the caller caught the panic and kept
+        // using this guard, or the guard would publish a half-updated table.
+        assert!(!self.writer.poisoned, "{POISONED}");
+        self.writer.poisoned = true;
         let res = update.apply_first(&mut self.standby_table);
+        self.writer.poisoned = false;
 
         self.writer.ops_to_replay.push(Box::new(move |table| {
             update.apply_second(table);
@@ -544,11 +591,25 @@ impl<T> AsLockWriteGuard<'_, T> {
     /// into one table, and writing through it changes only that table, so the
     /// tables diverge (see the `UpdateTables` docs). The closure API stays
     /// owned-only rather than widen that opening for a convenience.
+    ///
+    /// If `update` panics, none of this guard's updates are published, and
+    /// the lock is poisoned (see `AsLockHandle::write`).
+    ///
+    /// # Panics
+    ///
+    /// If an earlier update through this guard panicked partway, and the panic
+    /// was caught: the table is already half-updated, so the lock is poisoned.
     pub fn update_tables_closure<R>(
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
     ) -> R {
+        // Poisoned until the update returns (see `Writer::poisoned`). Once
+        // poisoned it stays so, even if the caller caught the panic and kept
+        // using this guard, or the guard would publish a half-updated table.
+        assert!(!self.writer.poisoned, "{POISONED}");
+        self.writer.poisoned = true;
         let res = update(&mut self.standby_table);
+        self.writer.poisoned = false;
 
         self.writer.ops_to_replay.push(Box::new(move |table| {
             update(table);
@@ -568,6 +629,14 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
         // the usage of readers and blocking_readers are conflicting mutable borrows
         // https://doc.rust-lang.org/nomicon/borrow-splitting.html
         let writer: &mut Writer<_> = &mut self.writer;
+
+        // An update panicked partway, so the standby table may be
+        // half-updated. Don't publish it: readers keep the active table, which
+        // this guard never touched (see `Writer::poisoned`).
+        if writer.poisoned {
+            return;
+        }
+
         assert!(writer.blocking_readers.is_empty());
 
         // Swap the active and standby tables according to the Writer's

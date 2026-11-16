@@ -356,6 +356,22 @@ mod unsync_test {
         }
         assert_eq!(*table.read(), vec![2, 3]);
     }
+
+    #[test]
+    fn sort_by_panic_poisons() {
+        // A common way to sort floats, which panics partway through the sort
+        // when it reaches the NaN.
+        let table = unsync::AsLockHandle::new(vec![3.0, f64::NAN, 1.0, 2.0]);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
+        }))
+        .unwrap_err();
+
+        // Readers keep the unsorted table (compared via Debug since NaN !=
+        // NaN), and every later write panics.
+        assert_eq!(format!("{:?}", *table.read()), "[3.0, NaN, 1.0, 2.0]");
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(table.write()))).unwrap_err();
+    }
 }
 
 mod sync_test {
@@ -700,5 +716,21 @@ mod sync_test {
             });
         }
         assert_eq!(*table.read(), vec![2, 3]);
+    }
+
+    #[test]
+    fn sort_by_panic_poisons() {
+        // A common way to sort floats, which panics partway through the sort
+        // when it reaches the NaN.
+        let table = sync::AsLock::new(vec![3.0, f64::NAN, 1.0, 2.0]);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
+        }))
+        .unwrap_err();
+
+        // Readers keep the unsorted table (compared via Debug since NaN !=
+        // NaN), and every later write panics.
+        assert_eq!(format!("{:?}", *table.read()), "[3.0, NaN, 1.0, 2.0]");
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(table.write()))).unwrap_err();
     }
 }

@@ -357,3 +357,101 @@ fn write_waits_for_old_read_guard() {
     assert!(wrote.load(Ordering::Relaxed));
     assert_eq!(*aslock.read(), 3);
 }
+
+/// Runs `f`, which must panic, and returns the panic's message.
+fn panic_message(f: impl FnOnce()) -> String {
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_err();
+    match err.downcast::<String>() {
+        Ok(msg) => *msg,
+        Err(err) => (*err.downcast::<&str>().unwrap()).to_string(),
+    }
+}
+
+#[test]
+fn panic_in_update_poisons() {
+    let aslock = AsLock::new(vec![1]);
+    aslock.write().update_tables(PushVec { value: 2 });
+
+    // The guard's first update completes, and the second panics partway,
+    // after changing the table.
+    let msg = panic_message(|| {
+        let mut wg = aslock.write();
+        wg.update_tables(PushVec { value: 3 });
+        wg.update_tables_closure(|table| {
+            table.push(4);
+            panic!("partway");
+        });
+    });
+    assert_eq!(msg, "partway");
+
+    // Neither of the guard's updates is published, and readers are
+    // unaffected.
+    assert_eq!(*aslock.read(), vec![1, 2]);
+    assert_eq!(
+        format!("{aslock:?}"),
+        "AsLock { num_ops_to_replay: 1, poisoned: true, active_table: [1, 2] }"
+    );
+
+    // Every later write panics.
+    assert!(panic_message(|| drop(aslock.write())).contains("poisoned"));
+    assert!(panic_message(|| drop(aslock.write())).contains("poisoned"));
+    assert_eq!(*aslock.read(), vec![1, 2]);
+}
+
+#[test]
+fn panic_outside_update_does_not_poison() {
+    let aslock = AsLock::new(vec![1]);
+    let msg = panic_message(|| {
+        let mut wg = aslock.write();
+        wg.update_tables(PushVec { value: 2 });
+        panic!("after the update");
+    });
+    assert_eq!(msg, "after the update");
+
+    // The guard's update is published as usual, and the lock still works.
+    crate::assert_tables_eq!(aslock, vec![1, 2]);
+    aslock.write().update_tables(PushVec { value: 3 });
+    crate::assert_tables_eq!(aslock, vec![1, 2, 3]);
+}
+
+#[test]
+fn panic_in_replay_poisons() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let aslock = AsLock::new(vec![1]);
+    // Breaks the `UpdateTables` contract: it panics only on its second
+    // application, when it is replayed on the other table.
+    let calls = AtomicUsize::new(0);
+    aslock.write().update_tables_closure(move |table| {
+        assert_eq!(calls.fetch_add(1, Ordering::Relaxed), 0, "replayed");
+        table.push(2);
+    });
+    assert_eq!(*aslock.read(), vec![1, 2]);
+
+    // The replay panics in `write`, which poisons the lock. Readers keep the
+    // active table, which was fully updated.
+    assert!(panic_message(|| drop(aslock.write())).contains("replayed"));
+    assert_eq!(*aslock.read(), vec![1, 2]);
+    assert!(panic_message(|| drop(aslock.write())).contains("poisoned"));
+}
+
+#[test]
+fn panic_caught_within_guard_stays_poisoned() {
+    let aslock = AsLock::new(vec![1]);
+    {
+        let mut wg = aslock.write();
+        // The caller catches the panic and keeps using the guard. Its next
+        // update must not clear the poison, or dropping the guard would
+        // publish the half-updated table.
+        panic_message(|| {
+            wg.update_tables_closure(|table| {
+                table.push(2);
+                panic!("partway");
+            });
+        });
+        assert!(panic_message(|| wg.update_tables(PushVec { value: 3 })).contains("poisoned"));
+    }
+
+    assert_eq!(*aslock.read(), vec![1]);
+    assert!(panic_message(|| drop(aslock.write())).contains("poisoned"));
+}

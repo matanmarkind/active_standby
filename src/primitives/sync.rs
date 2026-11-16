@@ -4,10 +4,31 @@ use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 
-// When `update_tables` is called, the `standby_table` is updated immediately.
-// We then store the update ops to be replayed on the other table.
-type OpsToReplay<T> = Mutex<Vec<Box<dyn FnOnce(&mut T) + Send>>>;
-type OpsToReplayGuard<'w, T> = MutexGuard<'w, Vec<Box<dyn FnOnce(&mut T) + Send>>>;
+/// Updates applied to the standby table, waiting to be replayed on the other.
+type OpsToReplay<T> = Vec<Box<dyn FnOnce(&mut T) + Send>>;
+
+/// The panic message of `write` (and of `update_tables`) on a poisoned lock.
+const POISONED: &str =
+    "AsLock is poisoned: an update panicked partway through, so the two tables may differ";
+
+/// The writer's state, behind the lock that keeps writes single threaded.
+struct Writer<T> {
+    /// When `update_tables` is called, the standby table is updated
+    /// immediately. We then store the update here, to be replayed on the
+    /// other table.
+    ops_to_replay: OpsToReplay<T>,
+
+    /// Set while an update is being applied to a table, and cleared once it
+    /// returns. It only stays set if the update panicked partway through,
+    /// which may leave that table half-updated, so that the two tables differ.
+    /// The write guard then doesn't swap the tables, so readers keep the
+    /// active table, which the update never touched, and every later `write`
+    /// panics.
+    ///
+    /// A panic while a write guard is held, but outside an update, leaves both
+    /// tables whole, so it doesn't poison the lock.
+    poisoned: bool,
+}
 
 /// Number of reader shards used when `available_parallelism` can't tell how
 /// many cores there are.
@@ -104,19 +125,20 @@ pub struct AsLock<T> {
     //
     // `active_table` is loaded by every read, so it gets a cache line to itself.
     // Otherwise the writer's updates to the fields next to it (e.g. locking
-    // `ops_to_replay` on every write) would invalidate the line under readers.
+    // `writer` on every write) would invalidate the line under readers.
     active_table: CachePadded<AtomicPtr<Table<T>>>,
     standby_table: AtomicPtr<Table<T>>,
 
-    /// Log of operations to be performed on the second table. This gets played
-    /// on the standby table when creating an `AsLockWriteGuard`, as opposed to when
-    /// dropping it, to minimize lock contention. This is in the hopes that by
-    /// waiting until the next time a `AsLockWriteGuard` is created, we give the
-    /// readers time to switch to reading from the new `active_table`.
+    /// Holds the log of operations to be performed on the second table. This
+    /// gets played on the standby table when creating an `AsLockWriteGuard`,
+    /// as opposed to when dropping it, to minimize lock contention. This is in
+    /// the hopes that by waiting until the next time a `AsLockWriteGuard` is
+    /// created, we give the readers time to switch to reading from the new
+    /// `active_table`.
     ///
     /// This mutex is used to guarantee that `write` is single threaded, and so
     /// locking it must be done before any operation other that `read`.
-    ops_to_replay: OpsToReplay<T>,
+    writer: Mutex<Writer<T>>,
 
     // Make `Send`/`Sync` only when `RwLock<T>` would be: `Send` needs
     // `T: Send`, `Sync` needs `T: Send + Sync`. Without this, the `AtomicPtr`
@@ -151,7 +173,7 @@ pub struct AsLockWriteGuard<'w, T> {
     // Hold onto updates for replay when the next AsLockWriteGuard is created. This
     // Mutex also prevents any other thread from utilizing the `AsLock`, other
     // than calls to `read`.
-    ops_to_replay: OpsToReplayGuard<'w, T>,
+    writer: MutexGuard<'w, Writer<T>>,
 }
 
 /// Default number of shards: the number of cores, or `FALLBACK_NUM_SHARDS` if
@@ -206,7 +228,10 @@ impl<T> AsLock<T> {
                 t1, num_shards,
             ))))),
             standby_table: AtomicPtr::new(Box::into_raw(Box::new(Table::new(t2, num_shards)))),
-            ops_to_replay: Mutex::default(),
+            writer: Mutex::new(Writer {
+                ops_to_replay: Vec::new(),
+                poisoned: false,
+            }),
             _send_sync_like_rwlock: PhantomData,
         }
     }
@@ -323,9 +348,28 @@ impl<T> AsLock<T> {
     ///    existence before the last write guard was dropped. The writer spins briefly waiting for
     ///    it, then yields and sleeps (up to 1 ms at a time) instead of burning a core.
     /// 3. Replaying all of the updates that were applied to the last write guard.
+    ///
+    /// # Panics
+    ///
+    /// If the lock is poisoned: an earlier update panicked partway through
+    /// updating a table, so the two tables may differ. Readers are unaffected:
+    /// they keep seeing the table from before that update. A panic while
+    /// holding a write guard, but outside an update, doesn't poison the lock.
+    ///
+    /// Replaying the last write guard's updates can also panic, if one of them
+    /// panics on its second application. That poisons the lock too.
     pub fn write(&self) -> AsLockWriteGuard<'_, T> {
+        self.write_unless_poisoned().expect(POISONED)
+    }
+
+    /// `write`, but returns `None` if the lock is poisoned instead of
+    /// panicking.
+    fn write_unless_poisoned(&self) -> Option<AsLockWriteGuard<'_, T>> {
         // Done first to ensure that writes are single threaded.
-        let mut ops_to_replay = self.ops_to_replay.lock();
+        let mut writer = self.writer.lock();
+        if writer.poisoned {
+            return None;
+        }
 
         // SAFETY: The safety issue here is standby_table being an invalid ptr.
         // This should never happen since standby/active table are created on
@@ -333,9 +377,9 @@ impl<T> AsLock<T> {
         // are swapped, but that shouldn't affect their valididty as pointers.
         //
         // Relaxed: only writers store `standby_table`, and they do so while
-        // holding `ops_to_replay`, whose lock we now hold, so the lock already
-        // orders this load, and the last writer's updates to the table, after
-        // the last swap.
+        // holding `writer`, whose lock we now hold, so the lock already orders
+        // this load, and the last writer's updates to the table, after the
+        // last swap.
         let standby = unsafe { &*self.standby_table.load(Ordering::Relaxed) };
 
         // Wait for `AsLockReadGuard`s which exist from before the last swap.
@@ -345,9 +389,9 @@ impl<T> AsLock<T> {
         //
         // The fence is the writer's half of the handshake described there.
         // The swap it orders before the loads below was made when the last
-        // write guard was dropped, possibly on another thread; the
-        // `ops_to_replay` lock orders that swap before this fence, which is
-        // all the fence's guarantee needs.
+        // write guard was dropped, possibly on another thread; the `writer`
+        // lock orders that swap before this fence, which is all the fence's
+        // guarantee needs.
         //
         // The loads are Acquire, pairing with the Release decrement in
         // `AsLockReadGuard::drop`: a load that sees a reader's decrement also
@@ -364,21 +408,24 @@ impl<T> AsLock<T> {
         }
 
         // SAFETY: All readers have left the standby table, and none will use
-        // it until the next swap (see above). `ops_to_replay` guarantees this
-        // is the only writer, so this is the only reference to the data.
+        // it until the next swap (see above). `writer` guarantees this is the
+        // only writer, so this is the only reference to the data.
         let mut data = unsafe { standby.data.write() };
 
-        // Replay all ops on the standby table.
-        for op in ops_to_replay.drain(..) {
+        // Replay all ops on the standby table. Poisoned until the replay
+        // finishes (see `Writer::poisoned`).
+        writer.poisoned = true;
+        for op in writer.ops_to_replay.drain(..) {
             op(&mut data);
         }
+        writer.poisoned = false;
 
-        AsLockWriteGuard {
+        Some(AsLockWriteGuard {
             data,
             active_table: &self.active_table.0,
             standby_table: &self.standby_table,
-            ops_to_replay,
-        }
+            writer,
+        })
     }
 }
 
@@ -427,12 +474,17 @@ where
 
 impl<T: fmt::Debug> fmt::Debug for AsLock<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let num_ops_to_replay = self.ops_to_replay.lock().len();
-        f.debug_struct("AsLock")
-            .field("num_ops_to_replay", &num_ops_to_replay)
-            .field("standby_table", &*self.write())
-            .field("active_table", &*self.read())
-            .finish()
+        let num_ops_to_replay = self.writer.lock().ops_to_replay.len();
+        let mut d = f.debug_struct("AsLock");
+        d.field("num_ops_to_replay", &num_ops_to_replay);
+        // A poisoned lock's standby table may be half-updated, and `write`
+        // would panic, so it isn't shown.
+        let standby = self.write_unless_poisoned();
+        match &standby {
+            Some(wg) => d.field("standby_table", &**wg),
+            None => d.field("poisoned", &true),
+        };
+        d.field("active_table", &*self.read()).finish()
     }
 }
 
@@ -472,13 +524,27 @@ impl<T> AsLockWriteGuard<'_, T> {
     /// The update passed in must be valid for 'static because it will outlive
     /// the `AsLockWriteGuard` taking the update, so we can't make any limitations on
     /// it.
+    ///
+    /// If `apply_first` panics, none of this guard's updates are published,
+    /// and the lock is poisoned (see `AsLock::write`).
+    ///
+    /// # Panics
+    ///
+    /// If an earlier update through this guard panicked partway, and the panic
+    /// was caught: the table is already half-updated, so the lock is poisoned.
     pub fn update_tables<'a, R>(
         &'a mut self,
         mut update: impl UpdateTables<'a, T, R> + 'static + Sized + Send,
     ) -> R {
+        // Poisoned until the update returns (see `Writer::poisoned`). Once
+        // poisoned it stays so, even if the caller caught the panic and kept
+        // using this guard, or the guard would publish a half-updated table.
+        assert!(!self.writer.poisoned, "{POISONED}");
+        self.writer.poisoned = true;
         let res = update.apply_first(&mut self.data);
+        self.writer.poisoned = false;
 
-        self.ops_to_replay.push(Box::new(move |table| {
+        self.writer.ops_to_replay.push(Box::new(move |table| {
             update.apply_second(table);
         }));
 
@@ -493,13 +559,27 @@ impl<T> AsLockWriteGuard<'_, T> {
     /// into one table, and writing through it changes only that table, so the
     /// tables diverge (see the `UpdateTables` docs). The closure API stays
     /// owned-only rather than widen that opening for a convenience.
+    ///
+    /// If `update` panics, none of this guard's updates are published, and
+    /// the lock is poisoned (see `AsLock::write`).
+    ///
+    /// # Panics
+    ///
+    /// If an earlier update through this guard panicked partway, and the panic
+    /// was caught: the table is already half-updated, so the lock is poisoned.
     pub fn update_tables_closure<R>(
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
     ) -> R {
+        // Poisoned until the update returns (see `Writer::poisoned`). Once
+        // poisoned it stays so, even if the caller caught the panic and kept
+        // using this guard, or the guard would publish a half-updated table.
+        assert!(!self.writer.poisoned, "{POISONED}");
+        self.writer.poisoned = true;
         let res = update(&mut self.data);
+        self.writer.poisoned = false;
 
-        self.ops_to_replay.push(Box::new(move |table| {
+        self.writer.ops_to_replay.push(Box::new(move |table| {
             update(table);
         }));
 
@@ -512,9 +592,16 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
         // Readers may use the data as soon as the tables are swapped.
         self.data.end();
 
-        // Relaxed: only writers store either pointer, and we hold
-        // `ops_to_replay`, so these loads only need to see earlier writers'
-        // stores, which the lock already orders before us.
+        // An update panicked partway, so the standby table may be
+        // half-updated. Don't publish it: readers keep the active table, which
+        // this guard never touched (see `Writer::poisoned`).
+        if self.writer.poisoned {
+            return;
+        }
+
+        // Relaxed: only writers store either pointer, and we hold `writer`, so
+        // these loads only need to see earlier writers' stores, which the lock
+        // already orders before us.
         let active_table = self.active_table.load(Ordering::Relaxed);
         let standby_table = self.standby_table.load(Ordering::Relaxed);
         assert_ne!(active_table, standby_table);
@@ -546,7 +633,7 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
         assert_eq!(res, Ok(standby_table));
 
         // Only after swapping the tables should we drop the Mutex to
-        // `ops_to_replay`, allowing a new AsLockWriteGuard.
+        // `writer`, allowing a new AsLockWriteGuard.
     }
 }
 
@@ -560,7 +647,7 @@ impl<T> std::ops::Deref for AsLockWriteGuard<'_, T> {
 impl<T: fmt::Debug> fmt::Debug for AsLockWriteGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("AsLockWriteGuard")
-            .field("num_ops_to_replay", &self.ops_to_replay.len())
+            .field("num_ops_to_replay", &self.writer.ops_to_replay.len())
             .field("standby_table", &**self)
             .finish()
     }
