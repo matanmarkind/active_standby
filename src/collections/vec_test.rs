@@ -1,8 +1,41 @@
 use super::*;
+use std::fmt::Debug;
+
+/// Asserts that the two tables are identical as far as a reader could tell:
+/// the same elements in the same order (`Vec`'s `==` is ordered), and the same
+/// capacity.
+#[track_caller]
+fn assert_identical<T: PartialEq + Debug>(standby: &Vec<T>, active: &Vec<T>) {
+    assert_eq!(
+        standby, active,
+        "the two tables diverged (standby, then active)"
+    );
+    assert_eq!(
+        standby.capacity(),
+        active.capacity(),
+        "the two tables' capacities diverged (standby, then active)"
+    );
+}
 
 mod unsync_test {
     use super::*;
-    use crate::assert_tables_eq;
+
+    /// Checks that both tables equal `expected`, and that they are identical
+    /// to each other (see `assert_identical`).
+    #[track_caller]
+    fn assert_tables_eq<T: PartialEq + Debug>(table: &unsync::AsLockHandle<T>, expected: &[T]) {
+        assert_eq!(*table.read(), expected);
+        {
+            // Taking the write guard replays the pending updates on the
+            // standby table, while readers still see the active table, so the
+            // two can be compared directly.
+            let wg = table.write();
+            assert_identical(&wg, &table.read());
+        }
+        // Dropping the write guard swapped the tables, so readers now see the
+        // one it updated.
+        assert_eq!(*table.read(), expected);
+    }
 
     #[test]
     fn push() {
@@ -18,7 +51,7 @@ mod unsync_test {
         }
 
         // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq!(lock1, vec![2]);
+        assert_tables_eq(&lock1, &[2]);
     }
 
     #[test]
@@ -35,10 +68,10 @@ mod unsync_test {
         }
 
         // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq!(aslock, vec![2]);
+        assert_tables_eq(&aslock, &[2]);
 
         aslock.write().clear();
-        assert_tables_eq!(aslock, vec![]);
+        assert_tables_eq(&aslock, &[]);
     }
 
     #[test]
@@ -53,7 +86,7 @@ mod unsync_test {
         }
 
         // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq!(table, vec![2, 4]);
+        assert_tables_eq(&table, &[2, 4]);
     }
 
     #[test]
@@ -62,21 +95,21 @@ mod unsync_test {
         let mut other = vec![1, 2, 3];
         table.write().append(&mut other);
         assert_eq!(other, [] as [i32; 0]);
-        assert_tables_eq!(table, vec![1, 2, 3]);
+        assert_tables_eq(&table, &[1, 2, 3]);
     }
 
     #[test]
     fn indirect_type() {
         let table = unsync::AsLockHandle::<Box<i32>>::default();
         table.write().push(Box::new(2));
-        assert_tables_eq!(table, vec![Box::new(2)]);
+        assert_tables_eq(&table, &[Box::new(2)]);
     }
 
     #[test]
     fn reverse() {
         let table = unsync::AsLockHandle::new(vec![1, 2, 3]);
         table.write().reverse();
-        assert_tables_eq!(table, vec![3, 2, 1]);
+        assert_tables_eq(&table, &[3, 2, 1]);
     }
 
     #[test]
@@ -165,7 +198,7 @@ mod unsync_test {
             wg.truncate(3);
         }
 
-        assert_tables_eq!(table, vec![0, 1, 2]);
+        assert_tables_eq(&table, &[0, 1, 2]);
     }
 
     #[test]
@@ -180,7 +213,7 @@ mod unsync_test {
             assert_eq!(wg.swap_remove(2), 2);
         }
 
-        assert_tables_eq!(table, vec![0, 1, 4, 3]);
+        assert_tables_eq(&table, &[0, 1, 4, 3]);
     }
 
     #[test]
@@ -195,14 +228,14 @@ mod unsync_test {
             assert_eq!(wg.remove(2), 2);
         }
 
-        assert_tables_eq!(table, vec![0, 1, 3, 4]);
+        assert_tables_eq(&table, &[0, 1, 3, 4]);
     }
 
     #[test]
     fn extend_from_within() {
         let table = unsync::AsLockHandle::<i32>::new(vec![1, 2, 3]);
         table.write().extend_from_within(1..);
-        assert_tables_eq!(table, vec![1, 2, 3, 2, 3]);
+        assert_tables_eq(&table, &[1, 2, 3, 2, 3]);
     }
 
     #[test]
@@ -220,7 +253,7 @@ mod unsync_test {
             assert_eq!(*table2.read(), vec![]);
         }
 
-        assert_tables_eq!(table, vec![0, 1, 10, 2, 3, 4]);
+        assert_tables_eq(&table, &[0, 1, 10, 2, 3, 4]);
     }
 
     #[test]
@@ -235,7 +268,7 @@ mod unsync_test {
             wg.retain(|element| element % 2 == 0);
         }
 
-        assert_tables_eq!(table, vec![0, 2, 4]);
+        assert_tables_eq(&table, &[0, 2, 4]);
     }
 
     #[test]
@@ -246,49 +279,49 @@ mod unsync_test {
             i += 1;
             i
         });
-        assert_tables_eq!(table, vec![1, 2, 3, 4]);
+        assert_tables_eq(&table, &[1, 2, 3, 4]);
     }
 
     #[test]
     fn sort_by() {
         let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
+        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn sort() {
         let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort();
-        assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
+        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn sort_unstable() {
         let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort_unstable();
-        assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
+        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn dedup() {
         let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup();
-        assert_tables_eq!(table, vec![1, 2, 3, 2]);
+        assert_tables_eq(&table, &[1, 2, 3, 2]);
     }
 
     #[test]
     fn dedup_by_key() {
         let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup_by_key(|a| *a);
-        assert_tables_eq!(table, vec![1, 2, 3, 2]);
+        assert_tables_eq(&table, &[1, 2, 3, 2]);
     }
 
     #[test]
     fn dedup_by() {
         let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup_by(|a, b| a == b);
-        assert_tables_eq!(table, vec![1, 2, 3, 2]);
+        assert_tables_eq(&table, &[1, 2, 3, 2]);
     }
 
     #[test]
@@ -303,7 +336,7 @@ mod unsync_test {
             assert_eq!(wg.drain(1..4).collect::<Vec<_>>(), vec![2, 3, 4]);
         }
 
-        assert_tables_eq!(table, vec![1, 5]);
+        assert_tables_eq(&table, &[1, 5]);
     }
 
     #[test]
@@ -324,7 +357,7 @@ mod unsync_test {
             assert_eq!(swapped, 2);
         }
 
-        assert_tables_eq!(table, vec![1]);
+        assert_tables_eq(&table, &[1]);
     }
 
     #[test]
@@ -376,9 +409,25 @@ mod unsync_test {
 
 mod sync_test {
     use super::*;
-    use crate::assert_tables_eq;
     use std::sync::Arc;
     use std::thread;
+
+    /// Checks that both tables equal `expected`, and that they are identical
+    /// to each other (see `assert_identical`).
+    #[track_caller]
+    fn assert_tables_eq<T: PartialEq + Debug>(table: &sync::AsLock<T>, expected: &[T]) {
+        assert_eq!(*table.read(), expected);
+        {
+            // Taking the write guard replays the pending updates on the
+            // standby table, while readers still see the active table, so the
+            // two can be compared directly.
+            let wg = table.write();
+            assert_identical(&wg, &table.read());
+        }
+        // Dropping the write guard swapped the tables, so readers now see the
+        // one it updated.
+        assert_eq!(*table.read(), expected);
+    }
 
     #[test]
     fn push() {
@@ -402,7 +451,7 @@ mod sync_test {
         }
 
         // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq!(lock1, vec![2]);
+        assert_tables_eq(&lock1, &[2]);
     }
 
     #[test]
@@ -427,10 +476,10 @@ mod sync_test {
         }
 
         // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq!(table, vec![2]);
+        assert_tables_eq(&table, &[2]);
 
         table.write().clear();
-        assert_tables_eq!(table, vec![]);
+        assert_tables_eq(&table, &[]);
     }
 
     #[test]
@@ -445,7 +494,7 @@ mod sync_test {
         }
 
         // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq!(table, vec![2, 4]);
+        assert_tables_eq(&table, &[2, 4]);
     }
 
     #[test]
@@ -454,21 +503,14 @@ mod sync_test {
         let mut other = vec![1, 2, 3];
         table.write().append(&mut other);
         assert_eq!(other, [] as [i32; 0]);
-        assert_tables_eq!(table, vec![1, 2, 3]);
+        assert_tables_eq(&table, &[1, 2, 3]);
     }
 
     #[test]
     fn indirect_type() {
         let table = sync::AsLock::<Box<i32>>::default();
         table.write().push(Box::new(2));
-        assert_tables_eq!(table, vec![Box::new(2)]);
-    }
-
-    #[test]
-    fn reverse() {
-        let table = unsync::AsLockHandle::new(vec![1, 2, 3]);
-        table.write().reverse();
-        assert_tables_eq!(table, vec![3, 2, 1]);
+        assert_tables_eq(&table, &[Box::new(2)]);
     }
 
     #[test]
@@ -549,28 +591,28 @@ mod sync_test {
     fn truncate() {
         let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
         table.write().truncate(3);
-        assert_tables_eq!(table, vec![0, 1, 2]);
+        assert_tables_eq(&table, &[0, 1, 2]);
     }
 
     #[test]
     fn swap_remove() {
         let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
         assert_eq!(table.write().swap_remove(2), 2);
-        assert_tables_eq!(table, vec![0, 1, 4, 3]);
+        assert_tables_eq(&table, &[0, 1, 4, 3]);
     }
 
     #[test]
     fn remove() {
         let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
         assert_eq!(table.write().remove(2), 2);
-        assert_tables_eq!(table, vec![0, 1, 3, 4]);
+        assert_tables_eq(&table, &[0, 1, 3, 4]);
     }
 
     #[test]
     fn extend_from_within() {
         let table = sync::AsLock::<i32>::new(vec![1, 2, 3]);
         table.write().extend_from_within(1..);
-        assert_tables_eq!(table, vec![1, 2, 3, 2, 3]);
+        assert_tables_eq(&table, &[1, 2, 3, 2, 3]);
     }
 
     #[test]
@@ -596,14 +638,14 @@ mod sync_test {
             }
         }
 
-        assert_tables_eq!(table, vec![0, 1, 10, 2, 3, 4]);
+        assert_tables_eq(&table, &[0, 1, 10, 2, 3, 4]);
     }
 
     #[test]
     fn retain() {
         let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
         table.write().retain(|element| element % 2 == 0);
-        assert_tables_eq!(table, vec![0, 2, 4]);
+        assert_tables_eq(&table, &[0, 2, 4]);
     }
 
     #[test]
@@ -614,56 +656,56 @@ mod sync_test {
             i += 1;
             i
         });
-        assert_tables_eq!(table, vec![1, 2, 3, 4]);
+        assert_tables_eq(&table, &[1, 2, 3, 4]);
     }
 
     #[test]
     fn sort_by() {
         let table = sync::AsLock::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
+        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn sort() {
         let table = sync::AsLock::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort();
-        assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
+        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn sort_unstable() {
         let table = sync::AsLock::new(vec![-5, 4, 1, -3, 2]);
         table.write().sort_unstable();
-        assert_tables_eq!(table, vec![-5, -3, 1, 2, 4]);
+        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
     }
 
     #[test]
     fn dedup() {
         let table = sync::AsLock::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup();
-        assert_tables_eq!(table, vec![1, 2, 3, 2]);
+        assert_tables_eq(&table, &[1, 2, 3, 2]);
     }
 
     #[test]
     fn dedup_by_key() {
         let table = sync::AsLock::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup_by_key(|a| *a);
-        assert_tables_eq!(table, vec![1, 2, 3, 2]);
+        assert_tables_eq(&table, &[1, 2, 3, 2]);
     }
 
     #[test]
     fn dedup_by() {
         let table = sync::AsLock::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
         table.write().dedup_by(|a, b| a == b);
-        assert_tables_eq!(table, vec![1, 2, 3, 2]);
+        assert_tables_eq(&table, &[1, 2, 3, 2]);
     }
 
     #[test]
     fn drain() {
         let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
         assert_eq!(table.write().drain(1..4).collect::<Vec<_>>(), vec![1, 2, 3]);
-        assert_tables_eq!(table, vec![0, 4]);
+        assert_tables_eq(&table, &[0, 4]);
     }
 
     #[test]
@@ -684,7 +726,7 @@ mod sync_test {
             assert_eq!(swapped, 2);
         }
 
-        assert_tables_eq!(table, vec![1]);
+        assert_tables_eq(&table, &[1]);
     }
 
     #[test]
