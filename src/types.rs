@@ -412,6 +412,11 @@ mod thread_index_test;
 /// assert_eq!(*lock.read(), vec![1]); // The tables have diverged.
 /// ```
 ///
+/// The same goes for a return value whose `Drop` finishes the update, like the
+/// `Drain` from `Vec::drain`, which puts the tail back when dropped: it must be
+/// dropped, not leaked with `mem::forget`, or the first table is left
+/// unfinished while `apply_second` makes the whole change.
+///
 /// - Avoid interior mutability (`Cell`, `RefCell`, `Mutex`, atomics, ...) in
 ///   the table's elements, including behind an `Arc`. Anything that can mutate
 ///   an element through a shared reference, or through a value cloned out of
