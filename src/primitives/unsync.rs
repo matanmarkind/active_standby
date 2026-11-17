@@ -31,7 +31,7 @@
 /// must also guarantee that Writer outlives all Readers since Writer owns the
 /// tables.
 use crate::types::*;
-use slab::Slab;
+use std::collections::BTreeMap;
 use std::fmt;
 
 struct TableAndEpoch<T> {
@@ -44,7 +44,41 @@ type OpsToReplay<T> = Vec<Box<dyn FnOnce(&mut T) + Send>>;
 
 /// The shared state of all Readers. Used to synchronize between Readers and the
 /// Writer.
-type ReadersList<T> = Arc<Mutex<Slab<Arc<TableAndEpoch<T>>>>>;
+type ReadersList<T> = Arc<Mutex<Readers<T>>>;
+
+/// Every live Reader, by id.
+///
+/// Ids are never reused, so an id the Writer recorded in `blocking_readers`
+/// refers to that same reader for as long as it lives, and to none once it is
+/// dropped. A reused id would make the Writer wait on whichever new reader got
+/// it, which starts at epoch 0, so the Writer would hang until that reader took
+/// enough guards to pass the old reader's epoch, possibly forever.
+///
+/// A `BTreeMap`, not a `HashMap`, so that readers are visited in the same order
+/// every time (see `BlockingReaders`).
+struct Readers<T> {
+    by_id: BTreeMap<u64, Arc<TableAndEpoch<T>>>,
+    // A u64 can't overflow in practice: a new reader every nanosecond would
+    // take centuries.
+    next_id: u64,
+}
+
+impl<T> Readers<T> {
+    fn new() -> Readers<T> {
+        Readers {
+            by_id: BTreeMap::new(),
+            next_id: 0,
+        }
+    }
+
+    /// Adds a reader, and returns its id.
+    fn insert(&mut self, reader: Arc<TableAndEpoch<T>>) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.by_id.insert(id, reader);
+        id
+    }
+}
 
 /// Interface used to gain non-blocking read access to one of the tables. One
 /// per thread/task, not meant to be sync.
@@ -54,7 +88,7 @@ struct Reader<T> {
     sync_state: Arc<TableAndEpoch<T>>,
 
     // Used to remove self from `readers` on drop.
-    key_in_readers: usize,
+    id: u64,
 
     // List of all readers, used on Drop.
     readers: ReadersList<T>,
@@ -125,17 +159,17 @@ struct Writer<T> {
     // block creation of a new AsLockWriteGuard until there are no AsLockReadGuards left
     // pointing to the standby table.
     //
-    // {reader_key : first_epoch_after_swap}.
+    // {reader_id : first_epoch_after_swap}.
     blocking_readers: BlockingReaders,
 }
 
 /// A fixed hasher instead of std's random one, so the map is iterated in the
 /// same order every time. Each entry visited is an atomic load, and loom needs
 /// every execution of a model to perform the same loads in the same order. The
-/// keys are our own slab indices, so the hash flooding protection a random
-/// hasher gives isn't needed.
+/// keys are our own reader ids, so the hash flooding protection a random hasher
+/// gives isn't needed.
 type BlockingReaders = std::collections::HashMap<
-    usize,
+    u64,
     usize,
     std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
 >;
@@ -247,7 +281,7 @@ impl<T> Reader<T> {
 impl<T> Drop for Reader<T> {
     /// Remove the reader from the shared state list.
     fn drop(&mut self) {
-        self.readers.lock().remove(self.key_in_readers);
+        self.readers.lock().by_id.remove(&self.id);
     }
 }
 
@@ -258,7 +292,7 @@ impl<T> Drop for Reader<T> {
 impl<T: fmt::Debug> fmt::Debug for Reader<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Reader")
-            .field("num_readers", &self.readers.lock().len())
+            .field("num_readers", &self.readers.lock().by_id.len())
             .field("active_table", &*self.read())
             .finish()
     }
@@ -325,7 +359,7 @@ impl<T> Writer<T> {
             standby_table: Box::into_raw(Box::new(TrackedCell::new(t2))),
             ops_to_replay: vec![],
             poisoned: false,
-            readers: Arc::new(Mutex::new(Slab::with_capacity(1024))),
+            readers: Arc::new(Mutex::new(Readers::new())),
             blocking_readers: BlockingReaders::default(),
         }
     }
@@ -342,11 +376,11 @@ impl<T> Writer<T> {
             table: AtomicPtr::new(self.active_table),
             epoch: AtomicUsize::new(0),
         });
-        let key_in_readers = readers.lock().insert(Arc::clone(&sync_state));
+        let id = readers.lock().insert(Arc::clone(&sync_state));
 
         Reader {
             sync_state,
-            key_in_readers,
+            id,
             readers,
         }
     }
@@ -366,8 +400,8 @@ impl<T> Writer<T> {
     fn await_standby_table_free(&mut self) {
         while !self.blocking_readers.is_empty() {
             let readers = self.readers.lock();
-            self.blocking_readers.retain(|key, first_epoch_after_swap| {
-                let epoch = match readers.get(*key) {
+            self.blocking_readers.retain(|id, first_epoch_after_swap| {
+                let epoch = match readers.by_id.get(id) {
                     None => {
                         // This Reader has been dropped.
                         return false;
@@ -399,7 +433,7 @@ where
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Writer")
-            .field("num_readers", &self.readers.lock().len())
+            .field("num_readers", &self.readers.lock().by_id.len())
             .field("ops_to_replay", &self.ops_to_replay.len())
             .field("standby_table", &*self.standby_ref())
             .finish()
@@ -528,7 +562,7 @@ where
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let writer = self.writer.lock();
-        let num_readers = writer.readers.lock().len();
+        let num_readers = writer.readers.lock().by_id.len();
         let num_ops_to_replay = writer.ops_to_replay.len();
         let mut d = f.debug_struct("AsLockHandle");
         d.field("num_readers", &num_readers)
@@ -643,7 +677,7 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
         // accounting.
         std::mem::swap(&mut writer.active_table, &mut writer.standby_table);
 
-        for (key, table_and_epoch) in writer.readers.lock().iter_mut() {
+        for (&id, table_and_epoch) in &writer.readers.lock().by_id {
             // Swap the active table for each Reader.
             //
             // Release, so that a Reader whose Acquire load sees the new pointer
@@ -677,7 +711,7 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
             if first_epoch_after_swap % 2 != 0 {
                 // If the epoch is even, it means that there is no AsLockReadGuard
                 // active.
-                writer.blocking_readers.insert(key, first_epoch_after_swap);
+                writer.blocking_readers.insert(id, first_epoch_after_swap);
             }
         }
     }
@@ -696,7 +730,7 @@ where
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AsLockWriteGuard")
-            .field("num_readers", &self.writer.readers.lock().len())
+            .field("num_readers", &self.writer.readers.lock().by_id.len())
             .field("ops_to_replay", &self.writer.ops_to_replay.len())
             .field("standby_table", &**self)
             .finish()

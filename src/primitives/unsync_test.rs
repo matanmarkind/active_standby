@@ -361,3 +361,31 @@ fn panic_caught_within_guard_stays_poisoned() {
     assert_eq!(*aslock.read(), vec![1]);
     assert!(panic_message(|| drop(aslock.write())).contains("poisoned"));
 }
+
+// A dropped reader's id must not be given to a new reader. The writer still
+// waits on the id of a reader whose guard outlived the last swap, and would
+// then wait on the new reader, which starts at epoch 0 and may never read.
+#[test]
+fn write_ignores_new_reader_after_waited_on_reader_is_dropped() {
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let aslock = AsLockHandle::new(0);
+        let waited_on = aslock.clone();
+        let rg = waited_on.read();
+        // Swaps the tables, leaving `rg` on the standby table.
+        drop(aslock.write());
+        drop(rg);
+        drop(waited_on);
+        // Never reads.
+        let _new_reader = aslock.clone();
+
+        drop(aslock.write());
+        done_tx.send(()).unwrap();
+    });
+    assert!(
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .is_ok(),
+        "write hung"
+    );
+}

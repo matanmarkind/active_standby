@@ -12,7 +12,6 @@ exclude = ["benches/records/*"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-slab = "0.4.3"
 parking_lot = "0.12.1"
 
 [dev-dependencies]
