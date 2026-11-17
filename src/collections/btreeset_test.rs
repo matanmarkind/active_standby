@@ -1,9 +1,40 @@
 use super::*;
+use std::fmt::Debug;
+
+/// Asserts that the two tables are identical as far as a reader could tell.
+/// `BTreeSet`'s `==` compares the elements in sorted order, which is the order
+/// readers iterate in, and a `BTreeSet` has no capacity, so `==` covers it all.
+#[track_caller]
+fn assert_identical<T: PartialEq + Debug>(standby: &BTreeSet<T>, active: &BTreeSet<T>) {
+    assert_eq!(
+        standby, active,
+        "the two tables diverged (standby, then active)"
+    );
+}
 
 mod unsync_test {
     use super::*;
-    use crate::assert_tables_eq;
     use maplit::*;
+
+    /// Checks that both tables equal `expected`, and that they are identical
+    /// to each other (see `assert_identical`).
+    #[track_caller]
+    fn assert_tables_eq<T: PartialEq + Debug>(
+        table: &unsync::AsLockHandle<T>,
+        expected: &BTreeSet<T>,
+    ) {
+        assert_eq!(*table.read(), *expected);
+        {
+            // Taking the write guard replays the pending updates on the
+            // standby table, while readers still see the active table, so the
+            // two can be compared directly.
+            let wg = table.write();
+            assert_identical(&wg, &table.read());
+        }
+        // Dropping the write guard swapped the tables, so readers now see the
+        // one it updated.
+        assert_eq!(*table.read(), *expected);
+    }
 
     #[test]
     fn insert() {
@@ -19,7 +50,7 @@ mod unsync_test {
             wg.insert("world");
             assert_eq!(*wg, expected);
         }
-        assert_tables_eq!(table, expected);
+        assert_tables_eq(&table, &expected);
     }
 
     #[test]
@@ -53,7 +84,7 @@ mod unsync_test {
             assert_eq!(wg.take("I"), None);
             assert_eq!(*wg, expected);
         }
-        assert_tables_eq!(table, expected);
+        assert_tables_eq(&table, &expected);
     }
 
     #[test]
@@ -80,7 +111,7 @@ mod unsync_test {
             wg.append(map2);
             assert_eq!(*wg, expected);
         }
-        assert_tables_eq!(table, expected);
+        assert_tables_eq(&table, &expected);
     }
 
     #[test]
@@ -92,11 +123,11 @@ mod unsync_test {
             "joe",
         });
         table.write().retain(|t| t == &"hello");
-        assert_tables_eq!(
-            table,
-            btreeset! {
+        assert_tables_eq(
+            &table,
+            &btreeset! {
                 "hello",
-            }
+            },
         );
     }
 
@@ -121,9 +152,25 @@ mod unsync_test {
 
 mod sync_test {
     use super::*;
-    use crate::assert_tables_eq;
     use maplit::*;
     use std::sync::Arc;
+
+    /// Checks that both tables equal `expected`, and that they are identical
+    /// to each other (see `assert_identical`).
+    #[track_caller]
+    fn assert_tables_eq<T: PartialEq + Debug>(table: &sync::AsLock<T>, expected: &BTreeSet<T>) {
+        assert_eq!(*table.read(), *expected);
+        {
+            // Taking the write guard replays the pending updates on the
+            // standby table, while readers still see the active table, so the
+            // two can be compared directly.
+            let wg = table.write();
+            assert_identical(&wg, &table.read());
+        }
+        // Dropping the write guard swapped the tables, so readers now see the
+        // one it updated.
+        assert_eq!(*table.read(), *expected);
+    }
 
     #[test]
     fn insert() {
@@ -139,7 +186,7 @@ mod sync_test {
             wg.insert("world");
             assert_eq!(*wg, expected);
         }
-        assert_tables_eq!(table, expected);
+        assert_tables_eq(&table, &expected);
     }
 
     #[test]
@@ -173,7 +220,7 @@ mod sync_test {
             assert_eq!(wg.take("I"), None);
             assert_eq!(*wg, expected);
         }
-        assert_tables_eq!(table, expected);
+        assert_tables_eq(&table, &expected);
     }
 
     #[test]
@@ -200,7 +247,7 @@ mod sync_test {
             wg.append(map2);
             assert_eq!(*wg, expected);
         }
-        assert_tables_eq!(table, expected);
+        assert_tables_eq(&table, &expected);
     }
 
     #[test]
@@ -212,11 +259,11 @@ mod sync_test {
             "joe",
         });
         table.write().retain(|t| t == &"hello");
-        assert_tables_eq!(
-            table,
-            btreeset! {
+        assert_tables_eq(
+            &table,
+            &btreeset! {
                 "hello",
-            }
+            },
         );
     }
 
