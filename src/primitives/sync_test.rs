@@ -367,6 +367,29 @@ fn panic_message(f: impl FnOnce()) -> String {
     }
 }
 
+/// Checks that both tables equal `expected`, and that they are identical to
+/// each other: the same elements in the same order, and the same capacity.
+#[track_caller]
+fn assert_tables_eq<T: PartialEq + std::fmt::Debug>(aslock: &AsLock<Vec<T>>, expected: &[T]) {
+    assert_eq!(*aslock.read(), expected);
+    {
+        // Taking the write guard replays the pending updates on the standby
+        // table, while readers still see the active table, so the two can be
+        // compared directly. The read guard is dropped first, before the swap.
+        let wg = aslock.write();
+        let rg = aslock.read();
+        assert_eq!(*wg, *rg, "the two tables diverged (standby, then active)");
+        assert_eq!(
+            wg.capacity(),
+            rg.capacity(),
+            "the two tables' capacities diverged (standby, then active)"
+        );
+    }
+    // Dropping the write guard swapped the tables, so readers now see the one
+    // it updated.
+    assert_eq!(*aslock.read(), expected);
+}
+
 #[test]
 fn panic_in_update_poisons() {
     let aslock = AsLock::new(vec![1]);
@@ -409,9 +432,9 @@ fn panic_outside_update_does_not_poison() {
     assert_eq!(msg, "after the update");
 
     // The guard's update is published as usual, and the lock still works.
-    crate::assert_tables_eq!(aslock, vec![1, 2]);
+    assert_tables_eq(&aslock, &[1, 2]);
     aslock.write().update_tables(PushVec { value: 3 });
-    crate::assert_tables_eq!(aslock, vec![1, 2, 3]);
+    assert_tables_eq(&aslock, &[1, 2, 3]);
 }
 
 #[test]

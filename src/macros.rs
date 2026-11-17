@@ -325,6 +325,14 @@ macro_rules! generate_sync_aslock {
 /// `==` alone isn't enough: two hash maps with different hashers are `==`,
 /// but iterate in different orders, so readers would see the order change from
 /// one write to the next. `Debug` prints the elements in iteration order.
+///
+/// Deprecated: this was only ever meant for this crate's own tests, and those
+/// now use per-table helpers that also check invariants `Debug` can't see,
+/// such as capacity.
+#[deprecated(
+    since = "3.1.0",
+    note = "only meant for this crate's own tests; will be removed in 4.0.0"
+)]
 #[macro_export]
 macro_rules! assert_tables_eq {
     ($table:expr, $expected:expr) => {{
