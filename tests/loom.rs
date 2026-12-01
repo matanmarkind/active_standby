@@ -334,7 +334,7 @@ mod loom_tests {
         }
 
         /// The smallest scope that takes every path and kills every unsync
-        /// mutant (`tests/loom_mutants.sh`).
+        /// mutant (`tests/loom_mutants.py`).
         const FAST: Scope = Scope {
             max_threads: 2,
             max_ops: 3,

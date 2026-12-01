@@ -213,7 +213,7 @@ to finish in reasonable time.
 All of this is easy to get subtly wrong, and wrong looks the same as right: a
 guard that ends its access too early, or a handle on the wrong table, makes
 loom blind to the race, and the models keep passing.
-`tests/loom_mutants.sh` checks that they don't. It applies known bugs
+`tests/loom_mutants.py` checks that they don't. It applies known bugs
 (mutants) one at a time, such as a writer that doesn't wait for readers, a
 missing fence, or a `Release` weakened to `Relaxed`. The models must fail on
 each with one of loom's errors for a table read and written at once, proving

@@ -35,7 +35,7 @@ echo_and_run RUSTFLAGS=\"--cfg loom\" cargo +nightly test --test loom \
     --release --quiet
 
 # Check that the loom models fail on known bugs, not just pass on the real code.
-echo_and_run tests/loom_mutants.sh
+echo_and_run tests/loom_mutants.py
 
 # tsan requires all libraries to be built with instrumentation, including std,
 # not just the local crate.

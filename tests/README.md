@@ -47,7 +47,7 @@ anything, are left out.
 
 This is an argument, not a proof. Two checks back it: the exhaustive tiers fail
 unless every path `loom_coverage` counts is taken, and the mutants
-(`tests/loom_mutants.sh`) show that every ordering in `unsync` is needed by some
+(`tests/loom_mutants.py`) show that every ordering in `unsync` is needed by some
 program in `exhaustive_fast`.
 
 ## Setup
