@@ -85,8 +85,8 @@ EOF
         failures+=("$name (survived)")
     elif grep -q "test result: FAILED" "$log"; then
         failed=true
-        by=$(grep -oE '^test loom_tests::[a-z_]+ \.\.\. FAILED' "$log" |
-            sed -E 's/^test loom_tests::([a-z_]+).*/\1/' | sort | tr '\n' ' ')
+        by=$(grep -oE '^test loom_tests::[a-z_:]+ \.\.\. FAILED' "$log" |
+            sed -E 's/^test loom_tests::([a-z_:]+).*/\1/' | sort | tr '\n' ' ')
     else
         # E.g. the timeout, or an abort while loom cleans up after a failure
         # (see `LeakOnPanic`): not proof that the models see the bug.
@@ -154,8 +154,12 @@ mutant sync_swap_relaxed "$sync" "$race" \
 # unsync::AsLockHandle
 
 mutant unsync_reader_fence_acqrel "$unsync" "$race" \
-    $'epoch.store(old_epoch + 1, Ordering::Relaxed);\n        fence(Ordering::SeqCst);' \
-    $'epoch.store(old_epoch + 1, Ordering::Relaxed);\n        fence(Ordering::AcqRel);'
+    $'epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::SeqCst);' \
+    $'epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::AcqRel);'
+
+mutant unsync_reader_epoch_store_relaxed "$unsync" "$race" \
+    $'epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::SeqCst);' \
+    $'epoch.store(old_epoch + 1, Ordering::Relaxed);\n        fence(Ordering::SeqCst);'
 
 mutant unsync_writer_fence_acqrel "$unsync" "$race" \
     $'// reordered after a later load.\n            fence(Ordering::SeqCst);' \

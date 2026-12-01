@@ -13,11 +13,12 @@ mod loom_tests {
     use loom::thread;
     use std::mem::ManuallyDrop;
 
-    /// Leaks its value if dropped while panicking. Everything a model moves into
-    /// a spawned thread goes in one: once a model fails, dropping a lock's
-    /// handles or guards can panic again (on loom primitives used outside the
-    /// execution, or on a mutex the failure poisoned), which aborts the process
-    /// before the failure is reported.
+    /// Leaks its value if dropped while panicking. Every lock handle a model
+    /// moves into a spawned thread goes in one: once a model fails, dropping
+    /// them can panic again (on loom primitives used outside the execution, or
+    /// on a mutex the failure poisoned), which aborts the process before the
+    /// failure is reported.
+    #[derive(Clone)]
     struct LeakOnPanic<T>(ManuallyDrop<T>);
 
     impl<T> LeakOnPanic<T> {
@@ -286,5 +287,228 @@ mod loom_tests {
             assert!(writer_handle.join().is_ok());
             assert_eq!(*table.read(), 3);
         });
+    }
+
+    // Generated models for unsync: loom explores every interleaving of every
+    // program in a scope. A guard never outlives the op that took it, since a
+    // thread waiting on its own guard deadlocks by design (see
+    // `AsLockHandle::write`), so any failure is a bug in the lock. Loom still
+    // explores guards that span other threads' ops, by preempting a thread
+    // between taking a guard and dropping it.
+    mod unsync_generated {
+        use super::{AddOne, LeakOnPanic};
+        use active_standby::unsync::AsLockHandle;
+        use loom::thread;
+
+        /// Something a thread does with its own handle.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Op {
+            /// Takes a guard, checks the value, and drops it.
+            Read,
+            /// Takes a write guard, adds one, and drops it.
+            Write,
+        }
+
+        #[derive(Clone, Debug)]
+        struct Program {
+            main: Vec<Op>,
+            /// Each other thread's ops. Its handle is cloned before any thread
+            /// starts.
+            spawned: Vec<Vec<Op>>,
+        }
+
+        impl Program {
+            fn concurrent_ops(&self) -> impl Iterator<Item = Op> + '_ {
+                self.main
+                    .iter()
+                    .chain(self.spawned.iter().flatten())
+                    .copied()
+            }
+
+            fn total_updates(&self) -> i32 {
+                let writes = self.concurrent_ops().filter(|&op| op == Op::Write).count();
+                i32::try_from(writes).unwrap()
+            }
+
+            /// Whether there is anything to race: a write, and some other
+            /// thread doing something at the same time.
+            fn is_interesting(&self) -> bool {
+                let threads = usize::from(!self.main.is_empty()) + self.spawned.len();
+                self.concurrent_ops().any(|op| op == Op::Write) && threads >= 2
+            }
+        }
+
+        /// Main's handle too, since main drops it while unwinding from a failure.
+        type Handle = LeakOnPanic<AsLockHandle<i32>>;
+
+        /// A thread's handle, and what it has seen, to check its reads.
+        struct Thread {
+            handle: Handle,
+            /// Reads never go back: once a reader sees an update it keeps
+            /// seeing it, and a thread sees its own writes.
+            floor: i32,
+            /// Reads never see more updates than the program makes.
+            max: i32,
+        }
+
+        impl Thread {
+            fn check(&mut self, value: i32) {
+                assert!(
+                    (self.floor..=self.max).contains(&value),
+                    "read {value}, expected {}..={}",
+                    self.floor,
+                    self.max
+                );
+                self.floor = value;
+            }
+
+            fn run(&mut self, ops: &[Op]) {
+                for &op in ops {
+                    match op {
+                        Op::Read => {
+                            let value = *self.handle.read();
+                            self.check(value);
+                        }
+                        Op::Write => {
+                            let mut wg = self.handle.write();
+                            wg.update_tables(AddOne {});
+                            let value = *wg;
+                            drop(wg);
+                            self.check(value);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn run(program: &Program) {
+            let max = program.total_updates();
+            let handle = Handle::new(AsLockHandle::from_identical(0, 0));
+            let spawned_handles: Vec<_> = program.spawned.iter().map(|_| handle.clone()).collect();
+
+            let mut joins = vec![];
+            for (ops, handle) in program.spawned.iter().cloned().zip(spawned_handles) {
+                joins.push(thread::spawn(move || {
+                    let mut thread = Thread {
+                        handle,
+                        floor: 0,
+                        max,
+                    };
+                    thread.run(&ops);
+                }));
+            }
+
+            let mut main = Thread {
+                handle,
+                floor: 0,
+                max,
+            };
+            main.run(&program.main);
+            for join in joins {
+                join.join().unwrap();
+            }
+
+            assert_eq!(*main.handle.read(), max);
+            // Swap, so that readers see the other table.
+            drop(main.handle.write());
+            assert_eq!(*main.handle.read(), max, "the tables diverged");
+        }
+
+        /// Runs `program` under loom, printing it if it fails.
+        /// `LOOM_MAX_PREEMPTIONS` is ignored: each scope sets its own bound.
+        fn check(program: &Program, preemption_bound: usize) {
+            let mut builder = loom::model::Builder::new();
+            builder.preemption_bound = Some(preemption_bound);
+            let model = program.clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                builder.check(move || run(&model));
+            }));
+            if let Err(panic) = result {
+                eprintln!("failing program, at {preemption_bound} preemptions: {program:#?}");
+                std::panic::resume_unwind(panic);
+            }
+        }
+
+        /// The programs an exhaustive run covers, and the bound it runs them
+        /// at.
+        struct Scope {
+            /// Between all threads.
+            max_ops: usize,
+            ops: &'static [Op],
+            preemption_bound: usize,
+        }
+
+        const FAST: Scope = Scope {
+            max_ops: 4,
+            ops: &[Op::Read, Op::Write],
+            preemption_bound: 1,
+        };
+
+        /// Every sequence of `ops` of at most `max_len` ops.
+        fn sequences(ops: &[Op], max_len: usize) -> Vec<Vec<Op>> {
+            let mut all = vec![vec![]];
+            let mut last: Vec<Vec<Op>> = vec![vec![]];
+            for _ in 0..max_len {
+                let mut next = vec![];
+                for seq in &last {
+                    for &op in ops {
+                        let mut seq = seq.clone();
+                        seq.push(op);
+                        next.push(seq);
+                    }
+                }
+                all.extend(next.iter().cloned());
+                last = next;
+            }
+            all
+        }
+
+        fn programs(scope: &Scope) -> Vec<Program> {
+            let seqs = sequences(scope.ops, scope.max_ops);
+            let nonempty: Vec<_> = seqs.iter().filter(|seq| !seq.is_empty()).collect();
+            // At most two other threads, since loom's time grows steeply with
+            // each. They are interchangeable, so take each unordered set once.
+            let mut spawned_sets: Vec<Vec<Vec<Op>>> = vec![vec![]];
+            for (i, &a) in nonempty.iter().enumerate() {
+                spawned_sets.push(vec![a.clone()]);
+                for &b in &nonempty[i..] {
+                    if a.len() + b.len() <= scope.max_ops {
+                        spawned_sets.push(vec![a.clone(), b.clone()]);
+                    }
+                }
+            }
+
+            let mut programs = vec![];
+            for main in &seqs {
+                for spawned in &spawned_sets {
+                    let len = main.len() + spawned.iter().map(Vec::len).sum::<usize>();
+                    if len > scope.max_ops {
+                        continue;
+                    }
+                    let program = Program {
+                        main: main.clone(),
+                        spawned: spawned.clone(),
+                    };
+                    if program.is_interesting() {
+                        programs.push(program);
+                    }
+                }
+            }
+            programs
+        }
+
+        fn exhaustive(scope: &Scope) {
+            let programs = programs(scope);
+            let start = std::time::Instant::now();
+            for program in &programs {
+                check(program, scope.preemption_bound);
+            }
+            eprintln!("{} programs in {:?}", programs.len(), start.elapsed());
+        }
+
+        #[test]
+        fn exhaustive_fast() {
+            exhaustive(&FAST);
+        }
     }
 }
