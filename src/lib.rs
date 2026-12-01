@@ -161,6 +161,11 @@ mod collections;
 mod primitives;
 
 pub use crate::types::UpdateTables;
+
+#[cfg(loom)]
+#[doc(hidden)]
+pub mod loom_coverage;
+
 pub mod unsync {
 
     /// Premade structs which wrap standard collection in the active standby
