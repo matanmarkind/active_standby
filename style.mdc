@@ -1,0 +1,138 @@
+---
+description: Style guidelines for the project.
+alwaysApply: true
+priority: high
+---
+
+# General:
+
+- Less is more. Every additional line, code, comments, and tests, all need to be upkept.
+
+  - Unneeded production code is more logic which needs to be checked and more code which needs to run (ie may slow things down even if correct).
+
+  - Comments are just waiting to go stale, or perhaps they are being used to defend a bad decision.
+
+  - Tests increase the cost of making changes to the codebase. They enforce invariants that may change, and take time and resources to run.
+
+- Prefer explicit types to implicit types. It's much easier to read `string` than `UserInfo["name"]`.
+
+  - We still want a single source of truth, so, for example, use zod's `infer` to define the TS type instead of writing a custom type.
+
+  - This doesn't mean to write explicitly the type in all locations, that just adds bloat (e.g. `const x: string = "hello";`).
+
+  - Be careful with zodToConvex, since, while we do want a single source of truth, there are some edge cases where automatic conversion fails (e.g. ArrayBuffers).
+
+- When parsing input, always try to parse it against a clear expectation. Examples:
+
+  - When parsing the answers to a QuestionList, start by finding the question for each answer and attempt to parse the answer only into the relevant type, as opposed to blindly checking if it can be converted to a number, or a date, or a string, etc.
+
+  - When parsing JSON input, start by defining a schema (e.g. zod object) and attempt to parse the input against that.
+
+- Try to avoid `as` casting in typescript. Try instead to clarify variable types with type checking, or using typesafe parsing (e.g. zod.parse) for untyped input.
+
+  - Don't pretend to have more type safety than you actually have. For example, if we have a string that should represent a convex id, it is better to keep this as a string, and at the sites which actually require an id, convert it there with an `as` statement. This is because a valid convex id isn't validated via self reference, rather by checking against the DB's state. The `as` statement tells the reader that we do not actually have type safety.
+
+- Keep ternaries simple.
+
+  - Avoid nested ternaries, meaning a ternary expression inside either branch of another ternary.
+
+  - None of the 3 parts (condition, true branch, false branch) should require more than a single line.
+
+  - None of the 3 parts should involve more than 1 level of scoping (i.e. a single function call, a single struct `{x: ..., y: ...}`), no nesting within any of the 3 parts.
+
+  - Only put trivial ternaries within a larger expression (e.g. JSX block, struct, etc.). For example a simple boolean condition which resolves to a trivial result (e.g. literal value, or variable) is fine. Do not put a ternary which is itself complex (e.g. a function call, a JSX block, etc.) within a larger expression; separate those out to a separate line.
+
+- Do not nest complex expressions inside larger expressions (function calls, object/array literals, JSX, etc.).
+
+  - This is the same readability rule as for ternaries, applied more broadly: if a value needs multiple lines or nested scoping (e.g. a long template string, a multi-statement computation), extract it to a named variable first, then pass/use the variable.
+
+- Abstractions come with a cost:
+
+  - Typically 1 line functions are better inlined, since the cost of the indirection typically outweighs the benefit of encapsulation.
+
+  - Prefer explicit positional parameters for local helper functions. Do not introduce an `args` object solely to shorten a call site or forward a framework handler's argument object. Use a parameter object only when it represents a meaningful domain value, materially clarifies optional arguments, or is explicitly requested.
+
+- Avoid mutable globals. It's better to use the visually less appealing but more explicit approach of passing the value as an argument to the function.
+
+  - Convex has an optimization where we may sometimes want to use a mutable global to initialize a client to avoid recreating it on every call. This is the exception, not the rule.
+
+- Comments are useful to explain the context behind a decision or non-locality (e.g. when a piece of code is tied to another piece of code in a separate function).
+
+  - Comments shouldn't be used to defend a hack, write the code the right way. Rather when a genuine tradeoff is made a comment can explain why a specific design was favored.
+
+  - Comments should explain the code on the page, not history (e.g. the code previously...). A change made with historical context can be explained in a git commit message when it is done.
+
+- Stick to ASCII in code; no em-dashes, use '-', no arrows '→', use -> or =>, etc. This obviously doesn't apply when the special characters are relevant to the goal of the code (e.g. translations, UI, etc.)
+
+- Any statement which requires multiple lines must use brackets. For instance an `if` state which cannot fit the body on the same line as the condition must use braces.
+
+  - Single line if statements should be used only for "exit" conditions (e.g. return, throw, continue, break, etc.).
+
+- Prefer return values to output parameters.
+
+- File order: imports, types (zod schemas and convex validators can go here since we infer types from them), structs, functions.
+
+- The discriminant for a `discriminatedUnion` should be inlined in the union's definition. This is because the discriminant is there to serve the union. The actual data fields can be inlined or not, whichever is more readable.
+
+- Avoid re-exports.
+
+  - Exception: a package/module public entrypoint may re-export to hide internal file layout from external consumers.
+
+# Log levels:
+
+- `debug`: detailed information which is useful if someone wants to take a detailed look at a section of code. Due to convex export restrictions avoid adding these kinds of logs.
+- `info`: information which is useful to know about the overall flow of the application.
+- `warn`: surprising events that our system can handle. If it happens repeatedly, we should investigate.
+- `error`: unexpected events that our system cannot handle. A single occurrence is enough to investigate.
+
+# Convex:
+
+- Use the traced variants of convex functions. This includes when calling from the frontend.
+
+- Use the `ctx.trace` object to write logs instead of `console`. This requires being explicit about the log level.
+
+- Throw `ConvexError`s instead of `Error`s from convex functions.
+
+- The frontend should try to always call a query/mutation, not an action.
+
+- Minimize, where simple to do so, spawning new convex functions, instead directly call the implementation function.
+
+  - For example, if we are inside of a convex action, and we want to utilize functionality from another convex action don't `ctx.runAction` or `ctx.scheduler.runAfter`, instead call the implementation function directly. You may need to move the implementation to an Impl function (you can find this pattern throughout the codebase).
+
+- Avoid running promises concurrently anywhere that a mutation ctx is passed. In other locations (e.g. DB queries) this is good for performance.
+
+- Migrations require a migration runner to actually trigger it. Remember to implement this when adding a new migration.
+
+# Commits/PRs
+
+- I strongly favor focused commits/PRs. A good rule of thumb is that the commit message should start with a 1 sentence paragraph and everything within the PR should make sense given that topic sentence.
+
+- The cost of small commits/PRs is a loss of context. This can be resolved by designing a stack of PRs, the model Graphite uses.
+
+- A commit message doesn't need to repeat the content of the PR, the actual diff provides that. Other than the topic sentence other information which can be useful is non-code context:
+
+  - Placing this PR within the stack. Only include as much as is useful to help the reviewer, don't summarize the whole PR stack necessarily.
+
+  - Motivations behind this PR. Similar to not repeating the diff, we don't need to repeat motivations covered by comments.
+
+  - Manual checks run on the code. Probably worth explaining why we aren't encoding these checks into the codebase to run consistently.
+
+- Large PRs can be useful for exploration, so don't hesitate to continue iterating. You can later break the large change into a stack of focused commits.
+
+- Typically a commit should involve tests. This includes impacting existing tests, but a PR which has no tests and effectively waits on a later PR in the stack to be tested should be considered carefully as we have no way to observe the changes being made.
+
+# Tests
+
+- There is a cost to adding tests, we should always consider if they are testing something that is complex enough to justify the cost.
+
+- Tests should optimize for readability at the scale of the file. Meaning setup utilities reused across tests is useful even though it can make jumping in to read a single test slightly harder. This is because being able to read a test suite and understand its coverage is important and harder than reading a single test.
+
+- Prefer property tests to unit tests if possible.
+
+  - Make sure that it is trivial to rerun deterministically upon a failure (ie the random seed used in printed and we can easily pass it into a rerun).
+
+- Try very hard not to have test only paths in production code. Rather production code should take testability into account in how it is designed so that tests can run actual prod code.
+
+- Testability is something to be taken into account when designing code.
+
+  - For instance it is much better to use explicit dependency injection than to monkey patch a dependency at test time.
