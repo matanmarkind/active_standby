@@ -231,9 +231,8 @@ impl<T> Reader<T> {
 
         // 2. Lock the active table.
         //
-        // Relaxed: only the thread holding this reader's handle stores `epoch`
-        // (guards are `!Send`, and the handle can't move while one borrows it),
-        // and moving the handle synchronizes, so this sees the last store.
+        // Relaxed: only the thread holding this reader's handle stores `epoch`,
+        // and moving the handle synchronizes.
         let old_epoch = epoch.load(Ordering::Relaxed);
         assert_eq!(old_epoch % 2, 0, "Reader is not reentrant");
 
