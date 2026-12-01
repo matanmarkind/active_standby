@@ -87,18 +87,9 @@ EOF
         failed=true
         by=$(grep -oE '^test loom_tests::[a-z_]+ \.\.\. FAILED' "$log" |
             sed -E 's/^test loom_tests::([a-z_]+).*/\1/' | sort | tr '\n' ' ')
-    elif grep -q "SIGABRT" "$log" && grep -qE "^thread 'loom_tests::[a-z_]+' .*panicked" "$log"; then
-        # Loom caught the bug, then the test binary aborted: while cleaning up
-        # after the failure, loom drops threads that never got to run, and a
-        # read guard they own touches loom atomics outside an execution, which
-        # panics again. The first panic in the log is loom's, which the check
-        # for `expect` below still sees.
-        failed=true
-        by=$(grep -oE "^thread 'loom_tests::[a-z_]+'" "$log" |
-            sed -E "s/^thread 'loom_tests::([a-z_]+)'/\1/" | sort -u | tr '\n' ' ')
-        by+="(then aborted)"
     else
-        # E.g. the timeout: not proof that the models see the bug.
+        # E.g. the timeout, or an abort while loom cleans up after a failure
+        # (see `LeakOnPanic`): not proof that the models see the bug.
         echo "BROKEN    $name: no test result (see below)"
         tail -20 "$log"
         failures+=("$name (broken)")
