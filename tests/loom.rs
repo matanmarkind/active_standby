@@ -11,6 +11,36 @@ mod loom_tests {
     use active_standby::UpdateTables;
     use loom::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
     use loom::thread;
+    use std::mem::ManuallyDrop;
+
+    /// Leaks its value if dropped while panicking. Everything a model moves into
+    /// a spawned thread goes in one: once a model fails, dropping a lock's
+    /// handles or guards can panic again (on loom primitives used outside the
+    /// execution, or on a mutex the failure poisoned), which aborts the process
+    /// before the failure is reported.
+    struct LeakOnPanic<T>(ManuallyDrop<T>);
+
+    impl<T> LeakOnPanic<T> {
+        fn new(t: T) -> LeakOnPanic<T> {
+            LeakOnPanic(ManuallyDrop::new(t))
+        }
+    }
+
+    impl<T> std::ops::Deref for LeakOnPanic<T> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            &self.0
+        }
+    }
+
+    impl<T> Drop for LeakOnPanic<T> {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                // SAFETY: Dropped once, here, and never used again.
+                unsafe { ManuallyDrop::drop(&mut self.0) };
+            }
+        }
+    }
 
     struct AddOne {}
     impl<'a> UpdateTables<'a, i32, ()> for AddOne {
@@ -59,11 +89,11 @@ mod loom_tests {
 
             let cond_cv = Arc::new((Mutex::new(0), Condvar::new()));
             let writer_handle = {
-                let cond_cv = Arc::clone(&cond_cv);
-                let table = table.clone();
+                let cond_cv = LeakOnPanic::new(Arc::clone(&cond_cv));
+                let table = LeakOnPanic::new(table.clone());
 
                 thread::spawn(move || {
-                    let (cond, cv) = &*cond_cv;
+                    let (cond, cv) = &**cond_cv;
 
                     let mut step_num;
                     {
@@ -134,7 +164,7 @@ mod loom_tests {
                 wg.update_tables(AddOne {});
             }
 
-            let table2 = Arc::clone(&table);
+            let table2 = LeakOnPanic::new(Arc::clone(&table));
             let writer_handle = thread::spawn(move || {
                 {
                     let mut wg = table2.write();
@@ -145,7 +175,7 @@ mod loom_tests {
                 wg.update_tables(SetZero {});
             });
 
-            let table2 = Arc::clone(&table);
+            let table2 = LeakOnPanic::new(Arc::clone(&table));
             let reader_handle = thread::spawn(move || {
                 assert_eq!(*table2.read() % 2, 0);
             });
@@ -179,7 +209,7 @@ mod loom_tests {
             let table = AsLockHandle::<i32>::from_identical(1, 1);
             table.write().update_tables(AddOne {});
 
-            let table2 = table.clone();
+            let table2 = LeakOnPanic::new(table.clone());
             let writer_handle = thread::spawn(move || {
                 {
                     let mut wg = table2.write();
@@ -189,7 +219,7 @@ mod loom_tests {
                 table2.write().update_tables(SetZero {});
             });
 
-            let table2 = table.clone();
+            let table2 = LeakOnPanic::new(table.clone());
             let reader_handle = thread::spawn(move || {
                 assert_eq!(*table2.read() % 2, 0);
             });
@@ -213,7 +243,7 @@ mod loom_tests {
             // Updates the other table, then swaps: `rg` is now on the standby.
             table.write().update_tables(AddOne {});
 
-            let table2 = Arc::clone(&table);
+            let table2 = LeakOnPanic::new(Arc::clone(&table));
             let writer_handle = thread::spawn(move || {
                 table2.write().update_tables(AddOne {});
             });
@@ -245,7 +275,7 @@ mod loom_tests {
             let rg = table.read();
             table.write().update_tables(AddOne {});
 
-            let table2 = table.clone();
+            let table2 = LeakOnPanic::new(table.clone());
             let writer_handle = thread::spawn(move || {
                 table2.write().update_tables(AddOne {});
             });
@@ -270,14 +300,14 @@ mod loom_tests {
             // Read guards borrow the lock, and loom has no scoped threads, so
             // leak it to move a guard to another thread.
             let table: &'static AsLock<i32> = Box::leak(Box::new(AsLock::with_shards(1, 2)));
-            let rg = table.read();
+            let rg = LeakOnPanic::new(table.read());
             table.write().update_tables(AddOne {});
 
             let reader_handle = thread::spawn(move || {
                 // Read first so that this thread claims its own shard (thread
                 // indices are handed out in order under loom).
                 assert_eq!(*table.read(), 2);
-                assert_eq!(*rg, 1);
+                assert_eq!(**rg, 1);
                 drop(rg);
             });
 
