@@ -250,10 +250,7 @@ fn panic_message(f: impl FnOnce()) -> String {
 /// Checks that both tables equal `expected`, and that they are identical to
 /// each other: the same elements in the same order, and the same capacity.
 #[track_caller]
-fn assert_tables_eq<T: PartialEq + std::fmt::Debug>(
-    aslock: &AsLockHandle<Vec<T>>,
-    expected: &[T],
-) {
+fn assert_tables_eq<T: PartialEq + std::fmt::Debug>(aslock: &AsLockHandle<Vec<T>>, expected: &[T]) {
     assert_eq!(*aslock.read(), expected);
     {
         // Taking the write guard replays the pending updates on the standby
