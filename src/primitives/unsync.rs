@@ -77,6 +77,20 @@ impl<T> Readers<T> {
         }
     }
 
+    /// Whether this thread holds a guard of one of these readers that is on
+    /// the standby table: its table is no longer its reader's.
+    #[cfg(debug_assertions)]
+    fn this_thread_holds_stale_guard(&self) -> bool {
+        holds_read_guard(|epoch, table| {
+            self.by_id.values().any(|reader| {
+                // Relaxed: swaps store `table` under the readers lock, which
+                // the caller holds.
+                std::ptr::from_ref(&reader.epoch) as usize == epoch
+                    && reader.table.load(Ordering::Relaxed) as usize != table
+            })
+        })
+    }
+
     /// Adds a reader, and returns its id.
     fn insert(&mut self, reader: Arc<TableAndEpoch<T>>) -> u64 {
         let id = self.next_id;
@@ -276,6 +290,11 @@ impl<T> Reader<T> {
         // updates it made to this table. The handshake's ordering comes from
         // the fence above, so this needn't be SeqCst.
         let active_table = unsafe { &*table.load(Ordering::Acquire) };
+        #[cfg(debug_assertions)]
+        track_read_guard(
+            std::ptr::from_ref(epoch) as usize,
+            std::ptr::from_ref(active_table) as usize,
+        );
         AsLockReadGuard {
             // SAFETY: See above: the epoch keeps the Writer from mutating this
             // table until the guard is dropped.
@@ -320,6 +339,8 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
         // happen before its next mutation of it. With Relaxed, those reads
         // could still be in progress while the Writer mutates the table.
         self.epoch.store(old_epoch + 1, Ordering::Release);
+        #[cfg(debug_assertions)]
+        untrack_read_guard(std::ptr::from_ref(self.epoch) as usize);
     }
 }
 
@@ -504,7 +525,8 @@ impl<T> AsLockHandle<T> {
     /// # Deadlocks
     ///
     /// If the calling thread holds a read guard taken before the last write
-    /// guard was dropped, since this waits for those to drop.
+    /// guard was dropped, since this waits for those to drop. Debug builds
+    /// panic instead.
     ///
     /// # Panics
     ///
@@ -525,6 +547,11 @@ impl<T> AsLockHandle<T> {
         // https://doc.rust-lang.org/nomicon/borrow-splitting.html
         let writer: &mut Writer<_> = &mut mg;
         assert!(!writer.poisoned, "{POISONED}");
+        #[cfg(debug_assertions)]
+        assert!(
+            !writer.readers.lock().this_thread_holds_stale_guard(),
+            "{STALE_READ_GUARD}"
+        );
 
         // Wait until the standby table is free of AsLockReadGuards so it is safe to
         // update. The Acquire loads of `epoch`, here and in

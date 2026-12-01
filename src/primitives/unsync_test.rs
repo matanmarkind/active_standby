@@ -64,6 +64,18 @@ fn reentry_under_write_guard_panics() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn write_under_stale_read_guard_panics() {
+    let table = AsLockHandle::<i32>::default();
+    let other = table.clone();
+    let _rg = table.read();
+    // Swaps the tables, leaving `_rg` on the standby table.
+    drop(other.write());
+    assert_eq!(panic_message(|| drop(table.write())), STALE_READ_GUARD);
+    assert_eq!(panic_message(|| drop(other.write())), STALE_READ_GUARD);
+}
+
+#[test]
 fn publish_update() {
     let table = AsLockHandle::<Vec<i32>>::new(vec![]);
     assert_eq!(table.read().len(), 0);

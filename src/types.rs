@@ -38,6 +38,42 @@ loom::thread_local! {
     static HELD: std::cell::RefCell<Vec<usize>> = std::cell::RefCell::new(Vec::new());
 }
 
+#[cfg(debug_assertions)]
+pub(crate) const STALE_READ_GUARD: &str = "this thread holds a read guard taken before the last write guard was dropped, so waiting for it would deadlock";
+
+// Each thread's live read guards, as the addresses of what the writer waits
+// on (the slot) and of their table, so that waiting on one panics instead of
+// deadlocking. Exact, since read guards are `!Send`.
+#[cfg(all(debug_assertions, not(loom)))]
+std::thread_local! {
+    static READ_GUARDS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(all(debug_assertions, loom))]
+loom::thread_local! {
+    static READ_GUARDS: std::cell::RefCell<Vec<(usize, usize)>> = std::cell::RefCell::new(Vec::new());
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn track_read_guard(slot: usize, table: usize) {
+    READ_GUARDS.with(|guards| guards.borrow_mut().push((slot, table)));
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn untrack_read_guard(slot: usize) {
+    READ_GUARDS.with(|guards| {
+        let mut guards = guards.borrow_mut();
+        let i = guards.iter().position(|&(s, _)| s == slot).unwrap();
+        guards.swap_remove(i);
+    });
+}
+
+/// Whether this thread holds a read guard, as `(slot, table)` (see
+/// `READ_GUARDS`), for which `f` is true.
+#[cfg(debug_assertions)]
+pub(crate) fn holds_read_guard(f: impl Fn(usize, usize) -> bool) -> bool {
+    READ_GUARDS.with(|guards| guards.borrow().iter().any(|&(slot, table)| f(slot, table)))
+}
+
 #[derive(Default)]
 pub(crate) struct Mutex<T> {
     inner: InnerMutex<T>,
