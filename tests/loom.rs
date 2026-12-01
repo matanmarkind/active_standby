@@ -462,7 +462,7 @@ mod loom_tests {
         }
 
         #[test]
-        #[ignore = "takes several minutes"]
+        #[ignore = "takes several minutes, the nightly workflow runs it"]
         fn exhaustive_full() {
             exhaustive(&FULL);
         }
@@ -544,7 +544,7 @@ mod loom_tests {
         proptest! {
             #![proptest_config(config())]
             #[test]
-            #[ignore = "a case can take minutes"]
+            #[ignore = "a case can take minutes, the nightly workflow runs it"]
             fn sampled_large(program in program()) {
                 let start = std::time::Instant::now();
                 check(&program, LARGE_PREEMPTION_BOUND, Some(LARGE_MAX_DURATION));
