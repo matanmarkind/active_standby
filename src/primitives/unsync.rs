@@ -252,9 +252,10 @@ impl<T> Reader<T> {
         // rather than SeqCst accesses because loom only models the former
         // (see the TODO in `sync::AsLock::read`).
         //
-        // The fence does the work, so this store can be Relaxed: nothing we
-        // did before it needs publishing to the Writer.
-        epoch.store(old_epoch + 1, Ordering::Relaxed);
+        // Release: a Writer may see this odd epoch but not the even one our
+        // previous guard's drop stored, so this store must publish that guard's
+        // reads.
+        epoch.store(old_epoch + 1, Ordering::Release);
         fence(Ordering::SeqCst);
 
         // 3. Atomic load of the active table. The actual dereference will
@@ -409,7 +410,8 @@ impl<T> Writer<T> {
                         return false;
                     }
                     // Acquire is required, to pair with the Release store in
-                    // `AsLockReadGuard::drop` (see there).
+                    // `AsLockReadGuard::drop` (see there), or in `Reader::read`
+                    // if the next guard was already taken.
                     Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),
                 };
 
