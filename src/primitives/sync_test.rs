@@ -308,23 +308,6 @@ fn nested_reads() {
 }
 
 #[test]
-fn read_guard_dropped_on_other_thread() {
-    let aslock = AsLock::<i32>::new(1);
-    let rg = aslock.read();
-    thread::scope(|s| {
-        s.spawn(move || {
-            assert_eq!(*rg, 1);
-            drop(rg);
-        });
-    });
-    // The guard's shard was decremented by the other thread, so writes
-    // don't hang waiting for it.
-    aslock.write().update_tables_closure(|t| *t += 1);
-    aslock.write().update_tables_closure(|t| *t += 1);
-    assert_eq!(*aslock.read(), 3);
-}
-
-#[test]
 fn write_waits_for_old_read_guard() {
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;

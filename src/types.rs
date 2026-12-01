@@ -222,19 +222,11 @@ impl<T> std::ops::DerefMut for TrackedMut<'_, T> {
 }
 
 #[cfg(loom)]
-#[expect(
-    clippy::non_send_fields_in_send_ty,
-    reason = "the only non-Send part is a raw pointer that is never dereferenced"
-)]
-// SAFETY: Outside loom, `TrackedRef` is just a `&T`, which is `Send` when
-// `T: Sync`. Under loom it also holds a `ConstPtr`, which is only `!Send`
+// SAFETY: Outside loom, `TrackedRef` is just a `&T`, which is `Sync` when
+// `T: Sync`. Under loom it also holds a `ConstPtr`, which is only `!Sync`
 // because it wraps a raw pointer. That pointer is never dereferenced (it
-// points to `()`); it's only held as loom's marker for the access. Ending the
-// access on another thread is fine, loom records it on that thread. This
-// keeps `sync::AsLockReadGuard` `Send` under loom.
-unsafe impl<T: Sync> Send for TrackedRef<'_, T> {}
-#[cfg(loom)]
-// SAFETY: As for `Send`: like `&T`, and the pointer is never dereferenced.
+// points to `()`); it's only held as loom's marker for the access. This keeps
+// the read guards `Sync` under loom.
 unsafe impl<T: Sync> Sync for TrackedRef<'_, T> {}
 
 // Each thread that reads a `sync::AsLock` gets a small index, which picks its
