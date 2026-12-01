@@ -67,6 +67,9 @@ struct Readers<T> {
     // A u64 can't overflow in practice: a new reader every nanosecond would
     // take centuries.
     next_id: u64,
+    // Set while the Writer waits for readers, for `writer_waits_on_this_thread`.
+    #[cfg(debug_assertions)]
+    writer_waiting: bool,
 }
 
 impl<T> Readers<T> {
@@ -74,6 +77,8 @@ impl<T> Readers<T> {
         Readers {
             by_id: BTreeMap::new(),
             next_id: 0,
+            #[cfg(debug_assertions)]
+            writer_waiting: false,
         }
     }
 
@@ -433,7 +438,12 @@ impl<T> Writer<T> {
             loom_coverage::hit(loom_coverage::Event::WriteWaitedOnMultipleReaders);
         }
         while !self.blocking_readers.is_empty() {
-            let readers = self.readers.lock();
+            #[cfg_attr(not(debug_assertions), expect(unused_mut))]
+            let mut readers = self.readers.lock();
+            #[cfg(debug_assertions)]
+            {
+                readers.writer_waiting = true;
+            }
             self.blocking_readers.retain(|id, first_epoch_after_swap| {
                 let epoch = match readers.by_id.get(id) {
                     None => {
@@ -468,6 +478,10 @@ impl<T> Writer<T> {
                 spin_loop();
             }
         }
+        #[cfg(debug_assertions)]
+        {
+            self.readers.lock().writer_waiting = false;
+        }
     }
 }
 
@@ -501,6 +515,20 @@ impl<T> AsLockHandle<T> {
             _not_sync: std::cell::UnsafeCell::new(|_| {}),
             _send_like_arc_rwlock: std::marker::PhantomData,
         }
+    }
+
+    /// Whether the Writer is waiting for a guard this thread holds, so that
+    /// waiting for the Writer would deadlock. Only known in debug builds.
+    #[cfg(debug_assertions)]
+    fn writer_waits_on_this_thread(&self) -> bool {
+        let readers = self.reader.readers.lock();
+        readers.writer_waiting && readers.this_thread_holds_stale_guard()
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[expect(clippy::unused_self, reason = "only known in debug builds")]
+    fn writer_waits_on_this_thread(&self) -> bool {
+        false
     }
 
     /// Obtain a read guard with which to inspect the active table.
@@ -540,7 +568,9 @@ impl<T> AsLockHandle<T> {
     /// Replaying the last write guard's updates can also panic, if one of them
     /// panics on its second application. That poisons the lock too.
     pub fn write(&self) -> AsLockWriteGuard<'_, T> {
-        let mut mg = self.writer.lock();
+        let mut mg = self
+            .writer
+            .lock_unless(|| self.writer_waits_on_this_thread());
         // Explicitly cast MutexGuard into Writer in order for split borrowing
         // to work. Without this line the compiler thinks that the borrow of
         // standby_table and ops_to_replay are conflicting mutable borrows
@@ -612,7 +642,9 @@ impl<T> Clone for AsLockHandle<T> {
     /// `write` holds.
     fn clone(&self) -> AsLockHandle<T> {
         let writer = Arc::clone(&self.writer);
-        let reader = writer.lock().new_reader();
+        let reader = writer
+            .lock_unless(|| self.writer_waits_on_this_thread())
+            .new_reader();
         AsLockHandle {
             writer,
             reader,
@@ -631,7 +663,9 @@ where
     T: std::fmt::Debug,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let writer = self.writer.lock();
+        let writer = self
+            .writer
+            .lock_unless(|| self.writer_waits_on_this_thread());
         let num_readers = writer.readers.lock().by_id.len();
         let num_ops_to_replay = writer.ops_to_replay.len();
         let mut d = f.debug_struct("AsLockHandle");

@@ -86,17 +86,41 @@ pub(crate) struct MutexGuard<'a, T> {
 
 impl<T> Mutex<T> {
     pub fn lock(&self) -> MutexGuard<'_, T> {
+        self.lock_unless(|| false)
+    }
+
+    /// Like `lock`, but in debug builds, while another thread holds the
+    /// mutex, also panics once `would_deadlock` returns true.
+    pub fn lock_unless(&self, would_deadlock: impl Fn() -> bool) -> MutexGuard<'_, T> {
         let addr = std::ptr::from_ref(self) as usize;
         assert!(
             !HELD.with(|held| held.borrow().contains(&addr)),
             "{REENTRANT}"
         );
-        #[cfg(loom)]
-        let inner = self.inner.lock().unwrap();
-        #[cfg(not(loom))]
-        let inner = self.inner.lock();
+        let inner = self.acquire(would_deadlock);
         HELD.with(|held| held.borrow_mut().push(addr));
         MutexGuard { inner, addr }
+    }
+
+    /// Rechecks `would_deadlock` every millisecond while waiting, since the
+    /// holder may only start waiting on this thread after we start waiting on
+    /// it.
+    #[cfg(all(debug_assertions, not(loom)))]
+    fn acquire(&self, would_deadlock: impl Fn() -> bool) -> InnerMutexGuard<'_, T> {
+        loop {
+            if let Some(inner) = self.inner.try_lock_for(std::time::Duration::from_millis(1)) {
+                return inner;
+            }
+            assert!(!would_deadlock(), "{STALE_READ_GUARD}");
+        }
+    }
+
+    #[cfg(not(all(debug_assertions, not(loom))))]
+    fn acquire(&self, _would_deadlock: impl Fn() -> bool) -> InnerMutexGuard<'_, T> {
+        #[cfg(loom)]
+        return self.inner.lock().unwrap();
+        #[cfg(not(loom))]
+        return self.inner.lock();
     }
 
     pub fn new(t: T) -> Mutex<T> {
@@ -189,11 +213,11 @@ impl Backoff {
 // Loom fails the model if a read and a write of the same cell aren't ordered
 // by happens-before.
 //
-// The data itself stays in a std `UnsafeCell`, and the handles hold a plain
-// `&T` or `&mut T`, so the code that reads and writes it is the same under
-// loom as outside it. Loom only gets a `()` cell next to the data, which marks
-// when each access starts and ends. Outside loom that cell is absent, and a
-// handle is just the reference.
+// The data itself stays in a std `UnsafeCell`, and the handles point straight
+// at it, so the code that reads and writes it is the same under loom as outside
+// it. Loom only gets a `()` cell next to the data, which marks when each access
+// starts and ends. Outside loom that cell is absent, and a handle is just the
+// pointer.
 
 /// Data that readers and the writer share, synchronized by the caller.
 pub(crate) struct TrackedCell<T> {
@@ -204,7 +228,11 @@ pub(crate) struct TrackedCell<T> {
 
 /// Shared access to a `TrackedCell`'s data, from `TrackedCell::read` to `end`.
 pub(crate) struct TrackedRef<'a, T> {
-    data: &'a T,
+    // Not a `&'a T`: a guard passed by value (e.g. to `drop`) would keep that
+    // reference live until the call returns, but the writer may mutate the data
+    // as soon as the guard's drop releases it. std's read guards do the same.
+    data: std::ptr::NonNull<T>,
+    _data: std::marker::PhantomData<&'a T>,
     #[cfg(loom)]
     access: Option<loom::cell::ConstPtr<()>>,
 }
@@ -236,8 +264,8 @@ impl<T> TrackedCell<T> {
     #[track_caller]
     pub(crate) unsafe fn read(&self) -> TrackedRef<'_, T> {
         TrackedRef {
-            // SAFETY: The caller guarantees no writes overlap this read.
-            data: unsafe { &*self.data.get() },
+            data: std::ptr::NonNull::from(&self.data).cast(),
+            _data: std::marker::PhantomData,
             #[cfg(loom)]
             access: Some(self.access.get()),
         }
@@ -290,7 +318,9 @@ impl<T> TrackedMut<'_, T> {
 impl<T> std::ops::Deref for TrackedRef<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.data
+        // SAFETY: The data outlives `'a`, and `read`'s caller guarantees no
+        // writes until `end`, after which the guards no longer deref this.
+        unsafe { self.data.as_ref() }
     }
 }
 
@@ -307,12 +337,10 @@ impl<T> std::ops::DerefMut for TrackedMut<'_, T> {
     }
 }
 
-#[cfg(loom)]
-// SAFETY: Outside loom, `TrackedRef` is just a `&T`, which is `Sync` when
-// `T: Sync`. Under loom it also holds a `ConstPtr`, which is only `!Sync`
-// because it wraps a raw pointer. That pointer is never dereferenced (it
-// points to `()`); it's only held as loom's marker for the access. This keeps
-// the read guards `Sync` under loom.
+// SAFETY: `TrackedRef` only hands out `&T`, which is `Sync` when `T: Sync`. Its
+// pointers make it `!Sync` only because they're raw: the data's is used as a
+// `&'a T`, and loom's `ConstPtr` is never dereferenced (it points to `()`; it's
+// only loom's marker for the access). This keeps the read guards `Sync`.
 unsafe impl<T: Sync> Sync for TrackedRef<'_, T> {}
 
 // Each thread that reads a `sync::AsLock` gets a small index, which picks its
