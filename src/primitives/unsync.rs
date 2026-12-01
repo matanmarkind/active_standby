@@ -478,6 +478,11 @@ impl<T> AsLockHandle<T> {
     /// 3. Replaying all of the updates that were applied to the last
     ///    `AsLockWriteGuard`.
     ///
+    /// # Deadlocks
+    ///
+    /// If the calling thread holds a write guard, or a read guard taken before
+    /// the last write guard was dropped, since this waits for those to drop.
+    ///
     /// # Panics
     ///
     /// If the lock is poisoned: an earlier update panicked partway through
@@ -544,6 +549,10 @@ where
 }
 
 impl<T> Clone for AsLockHandle<T> {
+    /// # Deadlocks
+    ///
+    /// Can deadlock in the same cases as [`AsLockHandle::write`], since it
+    /// takes the lock that `write` holds.
     fn clone(&self) -> AsLockHandle<T> {
         let writer = Arc::clone(&self.writer);
         let reader = writer.lock().new_reader();
