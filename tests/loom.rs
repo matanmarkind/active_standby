@@ -7,9 +7,8 @@
 #[cfg(test)]
 mod loom_tests {
     use active_standby::sync::AsLock;
-    use active_standby::unsync::AsLockHandle;
     use active_standby::UpdateTables;
-    use loom::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard};
+    use loom::sync::Arc;
     use loom::thread;
     use std::mem::ManuallyDrop;
 
@@ -60,87 +59,6 @@ mod loom_tests {
         fn apply_second(mut self, table: &mut i32) {
             self.apply_first(table);
         }
-    }
-
-    // Wait as long as `condition` is still true.
-    pub fn wait_while<'a, T, F>(
-        cv: &Condvar,
-        mut guard: MutexGuard<'a, T>,
-        mut condition: F,
-    ) -> LockResult<MutexGuard<'a, T>>
-    where
-        F: FnMut(&mut T) -> bool,
-    {
-        while condition(&mut *guard) {
-            guard = cv.wait(guard)?;
-        }
-        Ok(guard)
-    }
-
-    #[test]
-    fn unsync_multi_thread() {
-        // The condvars force one specific order: the reader takes a guard while
-        // the writer holds its write guard, then the writer keeps writing while
-        // the reader holds on. Loom doesn't need them (see
-        // `unsync_concurrent_reads_and_writes`, which lets threads race).
-        // Without them, loom would also explore orders where these assertions
-        // don't hold.
-        loom::model(|| {
-            let table = AsLockHandle::<i32>::from_identical(0, 0);
-
-            let cond_cv = Arc::new((Mutex::new(0), Condvar::new()));
-            let writer_handle = {
-                let cond_cv = LeakOnPanic::new(Arc::clone(&cond_cv));
-                let table = LeakOnPanic::new(table.clone());
-
-                thread::spawn(move || {
-                    let (cond, cv) = &**cond_cv;
-
-                    let mut step_num;
-                    {
-                        let mut wg = table.write();
-                        wg.update_tables(AddOne {});
-
-                        *cond.lock().unwrap() += 1;
-                        cv.notify_all();
-                        step_num = wait_while(cv, cond.lock().unwrap(), |step| *step < 2).unwrap();
-
-                        // Write while the other thread holds the AsLockReadGuard.
-                        wg.update_tables(AddOne {});
-
-                        // Make sure to drop wg before notifying the reader.
-                    }
-
-                    *step_num += 1;
-                    cv.notify_all();
-                })
-            };
-
-            let (cond, cv) = &*cond_cv;
-            {
-                let rg;
-                {
-                    let mut step_num =
-                        wait_while(cv, cond.lock().unwrap(), |step| *step < 1).unwrap();
-
-                    // Grab reader while holding the AsLockWriteGuard.
-                    rg = table.read();
-                    assert_eq!(*rg, 0);
-
-                    *step_num += 1;
-                    cv.notify_all();
-                }
-                let _step_num = wait_while(cv, cond.lock().unwrap(), |step| *step < 3);
-                // Retaining the old reader will retain the old value.
-                assert_eq!(*rg, 0);
-            }
-            // Grabbing a new reader will show the newly published value.
-            assert_eq!(*table.read(), 2);
-
-            // Cannot join if there are any AsLockReadGuards alive in this thread
-            // since this may deadlock.
-            assert!(writer_handle.join().is_ok());
-        });
     }
 
     // With readers and the writer spinning on shared counters, the number of
@@ -202,37 +120,6 @@ mod loom_tests {
         sync_multi_thread(2);
     }
 
-    // Like `sync_multi_thread`: reads race the writer, instead of being
-    // sequenced with condvars as in `unsync_multi_thread`.
-    #[test]
-    fn unsync_concurrent_reads_and_writes() {
-        bounded_model(|| {
-            let table = AsLockHandle::<i32>::from_identical(1, 1);
-            table.write().update_tables(AddOne {});
-
-            let table2 = LeakOnPanic::new(table.clone());
-            let writer_handle = thread::spawn(move || {
-                {
-                    let mut wg = table2.write();
-                    wg.update_tables(AddOne {});
-                    wg.update_tables(AddOne {});
-                }
-                table2.write().update_tables(SetZero {});
-            });
-
-            let table2 = LeakOnPanic::new(table.clone());
-            let reader_handle = thread::spawn(move || {
-                assert_eq!(*table2.read() % 2, 0);
-            });
-
-            assert_eq!(*table.read() % 2, 0);
-
-            assert!(writer_handle.join().is_ok());
-            assert!(reader_handle.join().is_ok());
-            assert_eq!(*table.read(), 0);
-        });
-    }
-
     // A read guard that outlives a swap is left on the standby table, so the
     // next write, on another thread, must wait for it before mutating that
     // table. This is the wait that protects readers; the other models mostly
@@ -266,27 +153,6 @@ mod loom_tests {
     #[test]
     fn sync_write_waits_for_reader_two_shards() {
         sync_write_waits_for_reader(2);
-    }
-
-    // As `sync_write_waits_for_reader`.
-    #[test]
-    fn unsync_write_waits_for_reader() {
-        bounded_model(|| {
-            let table = AsLockHandle::<i32>::from_identical(1, 1);
-            let rg = table.read();
-            table.write().update_tables(AddOne {});
-
-            let table2 = LeakOnPanic::new(table.clone());
-            let writer_handle = thread::spawn(move || {
-                table2.write().update_tables(AddOne {});
-            });
-
-            assert_eq!(*rg, 1);
-            drop(rg);
-
-            assert!(writer_handle.join().is_ok());
-            assert_eq!(*table.read(), 3);
-        });
     }
 
     // Generated models for unsync: loom explores every interleaving of every
