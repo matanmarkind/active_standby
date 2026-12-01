@@ -36,7 +36,11 @@ use std::fmt;
 
 struct TableAndEpoch<T> {
     table: AtomicPtr<TrackedCell<T>>,
-    epoch: AtomicUsize,
+    // Only grows, by 2 per guard, which the Writer's wait relies on (see
+    // `await_standby_table_free`). A usize could wrap on a 32-bit target,
+    // within an hour at a guard per microsecond. A u64 can't in practice: a
+    // guard every nanosecond would take centuries.
+    epoch: AtomicU64,
 }
 
 /// Updates applied to the standby table, waiting to be replayed on the other.
@@ -102,7 +106,7 @@ pub struct AsLockReadGuard<'r, T> {
     active_table: TrackedRef<'r, T>,
 
     // Incremented on Drop.
-    epoch: &'r AtomicUsize,
+    epoch: &'r AtomicU64,
 }
 
 /// The panic message of `write` (and of `update_tables`) on a poisoned lock.
@@ -170,7 +174,7 @@ struct Writer<T> {
 /// gives isn't needed.
 type BlockingReaders = std::collections::HashMap<
     u64,
-    usize,
+    u64,
     std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
 >;
 
@@ -216,7 +220,7 @@ impl<T> Reader<T> {
     ///
     /// The steps involved are:
     /// 1. Arc dereference to shared state.
-    /// 2. `AtomicUsize` increment to lock the table.
+    /// 2. `AtomicU64` increment to lock the table.
     /// 3. `AtomicPtr` load to the table.
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
         // 1. Load the shared state.
@@ -374,7 +378,7 @@ impl<T> Writer<T> {
 
         let sync_state = Arc::new(TableAndEpoch {
             table: AtomicPtr::new(self.active_table),
-            epoch: AtomicUsize::new(0),
+            epoch: AtomicU64::new(0),
         });
         let id = readers.lock().insert(Arc::clone(&sync_state));
 
