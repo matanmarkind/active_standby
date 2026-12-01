@@ -185,7 +185,8 @@ show up once in millions of runs, if at all, on the machine running the
 tests. [loom](https://crates.io/crates/loom) finds them by running small
 models (`tests/loom.rs`) under every interleaving of their threads, up to a
 bound, and failing if two accesses to the same memory aren't ordered by
-happens-before.
+happens-before. The `unsync` models are generated from a small set of ops
+(see `tests/README.md`).
 
 Loom only sees accesses made through its own types, though, and both
 primitives hand out plain references into tables it knows nothing about. So
