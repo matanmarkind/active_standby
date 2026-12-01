@@ -292,11 +292,11 @@ mod loom_tests {
     // Generated models for unsync: loom explores every interleaving of every
     // program in a scope. A guard never outlives the op that took it, since a
     // thread waiting on its own guard deadlocks by design (see
-    // `AsLockHandle::write`), so any failure is a bug in the lock. Loom still
-    // explores guards that span other threads' ops, by preempting a thread
-    // between taking a guard and dropping it. The exception is setup's held
-    // guards: only one write follows them, since a second would wait on them,
-    // and main drops them once the other threads start.
+    // `AsLockHandle::write` and `clone`), so any failure is a bug in the lock.
+    // Loom still explores guards that span other threads' ops, by preempting a
+    // thread between taking a guard and dropping it. The exception is setup's
+    // held guards: only one write follows them, since a second would wait on
+    // them, and main drops them once the other threads start.
     mod unsync_generated {
         use super::{AddOne, LeakOnPanic};
         use active_standby::loom_coverage;
@@ -310,6 +310,9 @@ mod loom_tests {
             Read,
             /// Takes a write guard, adds one, and drops it.
             Write,
+            /// Replaces the handle with a clone of it: registers a new reader,
+            /// then drops the old one.
+            Reclone,
         }
 
         #[derive(Clone, Debug)]
@@ -385,6 +388,7 @@ mod loom_tests {
                             drop(wg);
                             self.check(value);
                         }
+                        Op::Reclone => self.handle = self.handle.clone(),
                     }
                 }
             }
@@ -453,7 +457,7 @@ mod loom_tests {
 
         const FAST: Scope = Scope {
             max_ops: 4,
-            ops: &[Op::Read, Op::Write],
+            ops: &[Op::Read, Op::Write, Op::Reclone],
             preemption_bound: 1,
         };
 
