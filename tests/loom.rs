@@ -325,7 +325,9 @@ mod loom_tests {
     // thread waiting on its own guard deadlocks by design (see
     // `AsLockHandle::write`), so any failure is a bug in the lock. Loom still
     // explores guards that span other threads' ops, by preempting a thread
-    // between taking a guard and dropping it.
+    // between taking a guard and dropping it. The exception is setup's held
+    // guards: only one write follows them, since a second would wait on them,
+    // and main drops them once the other threads start.
     mod unsync_generated {
         use super::{AddOne, LeakOnPanic};
         use active_standby::loom_coverage;
@@ -343,9 +345,12 @@ mod loom_tests {
 
         #[derive(Clone, Debug)]
         struct Program {
+            /// Read guards main takes, each through its own handle, and holds
+            /// across a write until the other threads start. This leaves them on
+            /// the standby table without spending a preemption.
+            held_guards: usize,
             main: Vec<Op>,
-            /// Each other thread's ops. Its handle is cloned before any thread
-            /// starts.
+            /// Each other thread's ops. Its handle is cloned before setup.
             spawned: Vec<Vec<Op>>,
         }
 
@@ -358,14 +363,17 @@ mod loom_tests {
             }
 
             fn total_updates(&self) -> i32 {
-                let writes = self.concurrent_ops().filter(|&op| op == Op::Write).count();
-                i32::try_from(writes).unwrap()
+                let setup = usize::from(self.held_guards > 0);
+                let concurrent = self.concurrent_ops().filter(|&op| op == Op::Write).count();
+                i32::try_from(setup + concurrent).unwrap()
             }
 
-            /// Whether there is anything to race: a write, and some other
-            /// thread doing something at the same time.
+            /// Whether there is anything to race: a write once the threads
+            /// start, and some other thread doing something at the same time.
+            /// Main dropping its held guards counts as doing something.
             fn is_interesting(&self) -> bool {
-                let threads = usize::from(!self.main.is_empty()) + self.spawned.len();
+                let main_active = !self.main.is_empty() || self.held_guards > 0;
+                let threads = usize::from(main_active) + self.spawned.len();
                 self.concurrent_ops().any(|op| op == Op::Write) && threads >= 2
             }
         }
@@ -417,24 +425,28 @@ mod loom_tests {
             let max = program.total_updates();
             let handle = Handle::new(AsLockHandle::from_identical(0, 0));
             let spawned_handles: Vec<_> = program.spawned.iter().map(|_| handle.clone()).collect();
+            let extra_handles: Vec<_> = (1..program.held_guards).map(|_| handle.clone()).collect();
+            let held: Vec<_> = std::iter::once(&handle)
+                .chain(&extra_handles)
+                .take(program.held_guards)
+                .map(|holder| holder.read())
+                .collect();
+            if !held.is_empty() {
+                handle.write().update_tables(AddOne {});
+            }
+            let floor = i32::from(!held.is_empty());
 
             let mut joins = vec![];
             for (ops, handle) in program.spawned.iter().cloned().zip(spawned_handles) {
                 joins.push(thread::spawn(move || {
-                    let mut thread = Thread {
-                        handle,
-                        floor: 0,
-                        max,
-                    };
+                    let mut thread = Thread { handle, floor, max };
                     thread.run(&ops);
                 }));
             }
 
-            let mut main = Thread {
-                handle,
-                floor: 0,
-                max,
-            };
+            drop(held);
+            drop(extra_handles);
+            let mut main = Thread { handle, floor, max };
             main.run(&program.main);
             for join in joins {
                 join.join().unwrap();
@@ -511,18 +523,21 @@ mod loom_tests {
             }
 
             let mut programs = vec![];
-            for main in &seqs {
-                for spawned in &spawned_sets {
-                    let len = main.len() + spawned.iter().map(Vec::len).sum::<usize>();
-                    if len > scope.max_ops {
-                        continue;
-                    }
-                    let program = Program {
-                        main: main.clone(),
-                        spawned: spawned.clone(),
-                    };
-                    if program.is_interesting() {
-                        programs.push(program);
+            for held_guards in 0..=2 {
+                for main in &seqs {
+                    for spawned in &spawned_sets {
+                        let len = main.len() + spawned.iter().map(Vec::len).sum::<usize>();
+                        if len > scope.max_ops {
+                            continue;
+                        }
+                        let program = Program {
+                            held_guards,
+                            main: main.clone(),
+                            spawned: spawned.clone(),
+                        };
+                        if program.is_interesting() {
+                            programs.push(program);
+                        }
                     }
                 }
             }
