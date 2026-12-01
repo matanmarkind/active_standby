@@ -153,6 +153,10 @@ mutant sync_swap_relaxed "$sync" "$race" \
 
 # unsync::AsLockHandle
 
+mutant unsync_read_epoch_load_relaxed "$unsync" "$race" \
+    'let old_epoch = epoch.load(Ordering::Acquire);' \
+    'let old_epoch = epoch.load(Ordering::Relaxed);'
+
 mutant unsync_reader_fence_acqrel "$unsync" "$race" \
     $'epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::SeqCst);' \
     $'epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::AcqRel);'
@@ -186,29 +190,14 @@ mutant unsync_guard_drop_relaxed "$unsync" "$race" \
     'self.epoch.store(old_epoch + 1, Ordering::Relaxed);'
 
 # Coverage: every non-Relaxed ordering in src/, fences' included, must be
-# weakened by some mutant above, or be exempt below with a reason, so that a
-# new ordering can't land without a mutant showing the models need it. In
-# unsync, the mutant must weaken only that ordering, by one step (see `steps`),
-# which also shows it isn't stronger than needed. Elsewhere, removing it also
-# counts.
-#
-# exempt <file> <text> <reason>: <text> must match exactly once.
-exempt() {
-    printf '%s\0%s\0' "$1" "$2" >>"$work/exempt"
-}
-
-exempt "$unsync" 'let old_epoch = epoch.load(Ordering::Acquire);' \
-    'Only needed for a guard dropped on another thread with no sync back, where read can panic "Reader is not reentrant" first, so no model can show it.'
-
-touch "$work/targets" "$work/exempt"
-uncovered=$(cd "$repo" && python3 - "$work/targets" "$work/exempt" "$unsync" <<'PY'
+# weakened by some mutant above, so that a new ordering can't land without a
+# mutant showing the models need it. In unsync, the mutant must weaken only
+# that ordering, by one step (see `steps`), which also shows it isn't stronger
+# than needed. Elsewhere, removing it also counts.
+uncovered=$(cd "$repo" && python3 - "$work/targets" "$unsync" <<'PY'
 import glob, re, sys
 
-def records(path, n):
-    fields = open(path).read().split("\0")[:-1]
-    return [fields[i:i + n] for i in range(0, len(fields), n)]
-
-one_step = sys.argv[3]
+one_step = sys.argv[2]
 token = re.compile(r"Ordering::(SeqCst|Acquire|Release|AcqRel)")
 orderings = ["SeqCst", "AcqRel", "Acquire", "Release", "Relaxed"]
 # What `one_step` needs a mutant to weaken each ordering to.
@@ -220,7 +209,8 @@ steps = {
 }
 
 weakened = {}  # (file, offset) -> the orderings mutants weakened it to
-for file, old, new in records(sys.argv[1], 3):
+fields = open(sys.argv[1]).read().split("\0")[:-1]
+for file, old, new in zip(fields[0::3], fields[1::3], fields[2::3]):
     src = open(file).read()
     if src.count(old) != 1:
         continue  # reported as BROKEN above
@@ -232,15 +222,6 @@ for file, old, new in records(sys.argv[1], 3):
     for m in token.finditer(old):
         if new.count(m.group()) < old.count(m.group()):
             weakened.setdefault((file, start + m.start()), set()).update(to)
-exempt = set()
-for file, text in records(sys.argv[2], 2):
-    src = open(file).read()
-    if src.count(text) != 1:
-        print(f"{file}: exempt text matches {src.count(text)} times, expected 1: {text!r}")
-        continue
-    start = src.find(text)
-    for m in token.finditer(text):
-        exempt.add((file, start + m.start()))
 
 for file in sorted(glob.glob("src/**/*.rs", recursive=True)):
     src = open(file).read()
@@ -252,8 +233,6 @@ for file in sorted(glob.glob("src/**/*.rs", recursive=True)):
             continue  # in a comment
         where = f"{file}:{src.count(chr(10), 0, m.start()) + 1}: {line.strip()}"
         key = (file, m.start())
-        if key in exempt:
-            continue
         if file == one_step:
             for step in steps[m.group(1)]:
                 if step not in weakened.get(key, set()):
@@ -264,7 +243,7 @@ PY
 )
 if [ -n "$uncovered" ]; then
     echo
-    echo "Orderings no mutant checks (add a mutant, or an exemption with a reason):"
+    echo "Orderings no mutant checks:"
     printf '%s\n' "$uncovered" | sed 's/^/  /'
     failures+=("coverage")
 fi

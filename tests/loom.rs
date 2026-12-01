@@ -325,13 +325,14 @@ mod loom_tests {
     // thread waiting on its own guard deadlocks by design (see
     // `AsLockHandle::write`), so any failure is a bug in the lock. Loom still
     // explores guards that span other threads' ops, by preempting a thread
-    // between taking a guard and dropping it. The exception is setup's held
-    // guards: only one write follows them, since a second would wait on them,
-    // and main drops them once the other threads start.
+    // between taking a guard and dropping it. The exceptions are a `ReadSent`
+    // guard, held by a thread that only drops it, and setup's held guards:
+    // only one write follows them, since a second would wait on them, and main
+    // drops them once the other threads start.
     mod unsync_generated {
         use super::{AddOne, LeakOnPanic};
         use active_standby::loom_coverage;
-        use active_standby::unsync::AsLockHandle;
+        use active_standby::unsync::{AsLockHandle, AsLockReadGuard};
         use loom::thread;
 
         /// Something a thread does with its own handle.
@@ -341,6 +342,10 @@ mod loom_tests {
             Read,
             /// Takes a write guard, adds one, and drops it.
             Write,
+            /// Takes a guard and hands it to a new thread, which drops it.
+            /// Until this thread joins it, when it finishes, this thread's
+            /// reads may panic as not reentrant, which is allowed.
+            ReadSent,
         }
 
         #[derive(Clone, Debug)]
@@ -360,6 +365,11 @@ mod loom_tests {
                     .iter()
                     .chain(self.spawned.iter().flatten())
                     .copied()
+            }
+
+            fn num_threads(&self) -> usize {
+                let helpers = self.concurrent_ops().filter(|&op| op == Op::ReadSent);
+                1 + self.spawned.len() + helpers.count()
             }
 
             fn total_updates(&self) -> i32 {
@@ -403,11 +413,14 @@ mod loom_tests {
             }
 
             fn run(&mut self, ops: &[Op]) {
+                let mut sent = vec![];
                 for &op in ops {
                     match op {
                         Op::Read => {
-                            let value = *self.handle.read();
-                            self.check(value);
+                            let value = read(&self.handle, !sent.is_empty()).map(|guard| *guard);
+                            if let Some(value) = value {
+                                self.check(value);
+                            }
                         }
                         Op::Write => {
                             let mut wg = self.handle.write();
@@ -416,6 +429,76 @@ mod loom_tests {
                             drop(wg);
                             self.check(value);
                         }
+                        Op::ReadSent => {
+                            let Some(guard) = read(&self.handle, !sent.is_empty()) else {
+                                continue;
+                            };
+                            // SAFETY: The guard borrows `self.handle`, which
+                            // outlives it: the thread it is sent to drops it,
+                            // and is joined before this function returns. If
+                            // this thread unwinds first, `LeakOnPanic` leaks
+                            // the handle.
+                            let guard = unsafe {
+                                std::mem::transmute::<
+                                    AsLockReadGuard<'_, i32>,
+                                    AsLockReadGuard<'static, i32>,
+                                >(guard)
+                            };
+                            self.check(*guard);
+                            let guard = LeakOnPanic::new(guard);
+                            sent.push(thread::spawn(move || drop(guard)));
+                        }
+                    }
+                }
+                for reader in sent {
+                    reader.join().unwrap();
+                }
+            }
+        }
+
+        std::thread_local! {
+            /// Set while `read` may panic as not reentrant, so that the panic
+            /// hook doesn't print the panic it allows. Loom runs every model
+            /// thread on this OS thread, so this can also hide another model
+            /// thread's message, though not its failure.
+            static ALLOW_REENTRANT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+
+        const NOT_REENTRANT: &str = "Reader is not reentrant";
+
+        /// Takes a guard, or, if `sent_out`, returns `None` when the read
+        /// panics as not reentrant, since this thread may not yet see the sent
+        /// guard's drop.
+        fn read(handle: &Handle, sent_out: bool) -> Option<AsLockReadGuard<'_, i32>> {
+            static QUIET_HOOK: std::sync::Once = std::sync::Once::new();
+            if !sent_out {
+                return Some(handle.read());
+            }
+            // Loom only reorders an access with the last one to the same
+            // atomic, which for a sent guard's store on drop is the drop's own
+            // load, so it would never run the drop before this read. Yielding
+            // makes it run the other threads first.
+            thread::yield_now();
+            QUIET_HOOK.call_once(|| {
+                let hook = std::panic::take_hook();
+                let quiet_hook = move |info: &std::panic::PanicHookInfo| {
+                    if !(ALLOW_REENTRANT.get() && info.to_string().contains(NOT_REENTRANT)) {
+                        hook(info);
+                    }
+                };
+                std::panic::set_hook(Box::new(quiet_hook));
+            });
+            ALLOW_REENTRANT.set(true);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle.read()));
+            ALLOW_REENTRANT.set(false);
+            match result {
+                Ok(guard) => Some(guard),
+                Err(panic) => {
+                    let message = panic.downcast_ref::<String>();
+                    if message.is_some_and(|message| message.contains(NOT_REENTRANT)) {
+                        None
+                    } else {
+                        std::panic::resume_unwind(panic)
                     }
                 }
             }
@@ -476,6 +559,9 @@ mod loom_tests {
         /// The programs an exhaustive run covers, and the bound it runs them
         /// at.
         struct Scope {
+            /// Main, the spawned threads, and the ones ops start. At most
+            /// loom's limit of 5.
+            max_threads: usize,
             /// Between all threads.
             max_ops: usize,
             ops: &'static [Op],
@@ -483,8 +569,9 @@ mod loom_tests {
         }
 
         const FAST: Scope = Scope {
+            max_threads: 3,
             max_ops: 4,
-            ops: &[Op::Read, Op::Write],
+            ops: &[Op::Read, Op::Write, Op::ReadSent],
             preemption_bound: 1,
         };
 
@@ -535,7 +622,7 @@ mod loom_tests {
                             main: main.clone(),
                             spawned: spawned.clone(),
                         };
-                        if program.is_interesting() {
+                        if program.is_interesting() && program.num_threads() <= scope.max_threads {
                             programs.push(program);
                         }
                     }

@@ -52,3 +52,8 @@ assert_impl_all!(sync::AsLockReadGuard<'static, SyncNotSend>: Send, Sync);
 assert_not_impl_any!(sync::AsLockReadGuard<'static, SendNotSync>: Send, Sync);
 assert_not_impl_any!(sync::AsLockReadGuard<'static, Neither>: Send, Sync);
 assert_impl_all!(unsync::AsLockReadGuard<'static, i32>: Send, Sync);
+
+// The generated unsync loom models send read guards to other threads, but not
+// write guards, since they can't be. If this changes, they need an op that
+// does.
+assert_not_impl_any!(unsync::AsLockWriteGuard<'static, i32>: Send);
