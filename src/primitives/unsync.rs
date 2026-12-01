@@ -691,11 +691,8 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
         for (&id, table_and_epoch) in &writer.readers.lock().by_id {
             // Swap the active table for each Reader.
             //
-            // Release, so that a Reader whose Acquire load sees the new pointer
-            // also sees our updates to that table. The handshake with the
-            // Reader (see `Reader::read`) relies on the fence below, not on
-            // this being SeqCst. The swap never fails, so the failure ordering
-            // is Relaxed.
+            // Release: a Reader that loads the new pointer must see our updates
+            // to that table.
             let res = table_and_epoch.table.compare_exchange(
                 writer.standby_table,
                 writer.active_table,
