@@ -14,7 +14,7 @@ set -uo pipefail
 
 [[ $# -eq 2 && $1 =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 <copies> <test>"; exit 1; }
 copies=$1
-test=loom_tests::unsync_generated::$2
+test=unsync_generated::$2
 
 export RUSTFLAGS="--cfg loom"
 bin=$(cargo +nightly test --test loom --release --no-run --message-format=json-render-diagnostics |

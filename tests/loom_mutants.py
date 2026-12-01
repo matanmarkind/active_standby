@@ -34,8 +34,8 @@ from typing import NamedTuple
 
 
 class Mutant(NamedTuple):
-    # Its prefix (sync_ or unsync_) is also the prefix of the names of the
-    # mutated primitive's models, the only ones run.
+    # Only the models whose names contain its prefix (sync_ or unsync_) run, so
+    # that unsync mutants skip the slower sync models.
     name: str
     file: str
     old: str
@@ -185,8 +185,8 @@ STEPS = {
 
 
 def run_models(crate: Path, env: dict[str, str], prefix: str) -> str:
-    """The output of the loom models whose names start with `prefix`."""
-    cmd = ["cargo", "+nightly", "test", "--test", "loom", "--release", "--", f"loom_tests::{prefix}_"]
+    """The output of the loom models whose names contain `prefix`."""
+    cmd = ["cargo", "+nightly", "test", "--test", "loom", "--release", "--", f"{prefix}_"]
     # Its own session, so that a timeout kills the test binary too, not just cargo.
     proc = subprocess.Popen(
         cmd,
@@ -226,7 +226,7 @@ def verdict(mutant: Mutant, log: str) -> str | None:
         print(f"BROKEN    {mutant.name}: no test result (see below)\n{tail(log)}")
         return "broken"
 
-    failed_tests = re.findall(r"^test loom_tests::([a-z_:]+) \.\.\. FAILED", log, re.MULTILINE)
+    failed_tests = re.findall(r"^test ([a-z_:]+) \.\.\. FAILED", log, re.MULTILINE)
     by = " ".join(sorted(failed_tests))
     if re.search(RACE, log):
         print(f"killed    {mutant.name}, by: {by}")
