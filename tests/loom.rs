@@ -334,6 +334,10 @@ mod loom_tests {
                     .copied()
             }
 
+            fn num_threads(&self) -> usize {
+                1 + self.spawned.len()
+            }
+
             fn total_updates(&self) -> i32 {
                 let setup = usize::from(self.held_guards > 0);
                 let concurrent = self.concurrent_ops().filter(|&op| op == Op::Write).count();
@@ -449,14 +453,19 @@ mod loom_tests {
         /// The programs an exhaustive run covers, and the bound it runs them
         /// at.
         struct Scope {
+            /// At most loom's limit of 5.
+            max_threads: usize,
             /// Between all threads.
             max_ops: usize,
             ops: &'static [Op],
             preemption_bound: usize,
         }
 
+        /// The smallest scope that takes every path and kills every unsync
+        /// mutant (`tests/loom_mutants.sh`).
         const FAST: Scope = Scope {
-            max_ops: 4,
+            max_threads: 2,
+            max_ops: 3,
             ops: &[Op::Read, Op::Write, Op::Reclone],
             preemption_bound: 1,
         };
@@ -508,7 +517,7 @@ mod loom_tests {
                             main: main.clone(),
                             spawned: spawned.clone(),
                         };
-                        if program.is_interesting() {
+                        if program.is_interesting() && program.num_threads() <= scope.max_threads {
                             programs.push(program);
                         }
                     }
