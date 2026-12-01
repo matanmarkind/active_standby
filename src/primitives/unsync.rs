@@ -30,6 +30,8 @@
 /// are single threaded, as Writer does update the systems state. `AsLockHandle`
 /// must also guarantee that Writer outlives all Readers since Writer owns the
 /// tables.
+#[cfg(loom)]
+use crate::loom_coverage;
 use crate::types::*;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -404,12 +406,18 @@ impl<T> Writer<T> {
     /// This means that the Writer can produce an `AsLockWriteGuard` to it and perform
     /// updates.
     fn await_standby_table_free(&mut self) {
+        #[cfg(loom)]
+        if self.blocking_readers.len() >= 2 {
+            loom_coverage::hit(loom_coverage::Event::WriteWaitedOnSeveralReaders);
+        }
         while !self.blocking_readers.is_empty() {
             let readers = self.readers.lock();
             self.blocking_readers.retain(|id, first_epoch_after_swap| {
                 let epoch = match readers.by_id.get(id) {
                     None => {
                         // This Reader has been dropped.
+                        #[cfg(loom)]
+                        loom_coverage::hit(loom_coverage::Event::WaitEndedOnReaderDropped);
                         return false;
                     }
                     // Acquire is required, to pair with the Release store in
@@ -418,10 +426,21 @@ impl<T> Writer<T> {
                     Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),
                 };
 
-                epoch <= *first_epoch_after_swap && *first_epoch_after_swap % 2 != 0
+                let keep = epoch <= *first_epoch_after_swap && *first_epoch_after_swap % 2 != 0;
+                #[cfg(loom)]
+                if !keep {
+                    if epoch == *first_epoch_after_swap + 1 {
+                        loom_coverage::hit(loom_coverage::Event::WaitEndedOnGuardDrop);
+                    } else {
+                        loom_coverage::hit(loom_coverage::Event::WaitEndedOnLaterGuard);
+                    }
+                }
+                keep
             });
 
             if !self.blocking_readers.is_empty() {
+                #[cfg(loom)]
+                loom_coverage::hit(loom_coverage::Event::WriteBlocked);
                 // Instead of just busy looping we will (potentially) yield this
                 // thread and come back when the OS returns to us.
                 spin_loop();
@@ -728,6 +747,8 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
             if first_epoch_after_swap % 2 != 0 {
                 // If the epoch is even, it means that there is no AsLockReadGuard
                 // active.
+                #[cfg(loom)]
+                loom_coverage::hit(loom_coverage::Event::SwapFoundGuard);
                 writer.blocking_readers.insert(id, first_epoch_after_swap);
             }
         }
