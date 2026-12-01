@@ -231,7 +231,7 @@ impl<T> Reader<T> {
         // Acquire: the last store to `epoch` may have come from a guard dropped
         // on another thread (guards are `Send`). Acquiring that Release store
         // orders that thread's reads of the table before our increment below,
-        // and so, through our own guard's Release, before the Writer's next
+        // and so, through the increment's Release, before the Writer's next
         // mutation, in case the Writer only ever sees our stores.
         let old_epoch = epoch.load(Ordering::Acquire);
         assert_eq!(old_epoch % 2, 0, "Reader is not reentrant");
@@ -252,9 +252,12 @@ impl<T> Reader<T> {
         // rather than SeqCst accesses because loom only models the former
         // (see the TODO in `sync::AsLock::read`).
         //
-        // The fence does the work, so this store can be Relaxed: nothing we
-        // did before it needs publishing to the Writer.
-        epoch.store(old_epoch + 1, Ordering::Relaxed);
+        // Release, though the fence already orders it before our load of
+        // `table`: a Writer waiting for our previous guard may skip the even
+        // epoch that guard's drop stored, see only this odd one, and mutate the
+        // table. So this store must publish that guard's reads, since a plain
+        // store doesn't extend the drop's release sequence.
+        epoch.store(old_epoch + 1, Ordering::Release);
         fence(Ordering::SeqCst);
 
         // 3. Atomic load of the active table. The actual dereference will
@@ -410,7 +413,8 @@ impl<T> Writer<T> {
                         return false;
                     }
                     // Acquire is required, to pair with the Release store in
-                    // `AsLockReadGuard::drop` (see there).
+                    // `AsLockReadGuard::drop` (see there), or in `Reader::read`
+                    // if the next guard was already taken.
                     Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),
                 };
 
