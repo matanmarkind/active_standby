@@ -1,3 +1,9 @@
+// Memory orderings
+//
+// unsync gives each access the weakest ordering it needs: the loom models fail
+// if one is too weak, and `tests/loom_mutants.sh` weakens each one not exempt
+// there a step further to show that it isn't stronger than needed.
+
 // Conditional compilation for using loom.
 #[cfg(loom)]
 pub(crate) use loom::hint::spin_loop;

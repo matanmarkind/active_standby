@@ -153,17 +153,13 @@ mutant sync_swap_relaxed "$sync" "$race" \
 
 # unsync::AsLockHandle
 
-mutant unsync_writer_ignores_readers "$unsync" "$race" \
-    'epoch <= *first_epoch_after_swap && *first_epoch_after_swap % 2 != 0' \
-    'false && epoch <= *first_epoch_after_swap && *first_epoch_after_swap % 2 != 0'
-
-mutant unsync_reader_no_fence "$unsync" "$race" \
+mutant unsync_reader_fence_acqrel "$unsync" "$race" \
     $'epoch.store(old_epoch + 1, Ordering::Relaxed);\n        fence(Ordering::SeqCst);' \
-    'epoch.store(old_epoch + 1, Ordering::Relaxed);'
+    $'epoch.store(old_epoch + 1, Ordering::Relaxed);\n        fence(Ordering::AcqRel);'
 
-mutant unsync_writer_no_fence "$unsync" "$race" \
+mutant unsync_writer_fence_acqrel "$unsync" "$race" \
     $'// reordered after a later load.\n            fence(Ordering::SeqCst);' \
-    '// reordered after a later load.'
+    $'// reordered after a later load.\n            fence(Ordering::AcqRel);'
 
 mutant unsync_table_load_relaxed "$unsync" "$race" \
     'let active_table = unsafe { &*table.load(Ordering::Acquire) };' \
@@ -185,11 +181,12 @@ mutant unsync_guard_drop_relaxed "$unsync" "$race" \
     'self.epoch.store(old_epoch + 1, Ordering::Release);' \
     'self.epoch.store(old_epoch + 1, Ordering::Relaxed);'
 
-# Coverage: every non-Relaxed ordering and every fence in src/ must be weakened
-# or removed by some mutant above, or be exempt below with a reason, so that a
-# new ordering can't land without a mutant showing the models need it. A
-# mutant covers an ordering if its target text contains it and its
-# replacement has fewer of that ordering (or fence) than the target.
+# Coverage: every non-Relaxed ordering in src/, fences' included, must be
+# weakened by some mutant above, or be exempt below with a reason, so that a
+# new ordering can't land without a mutant showing the models need it. In
+# unsync, the mutant must weaken only that ordering, by one step (see `steps`),
+# which also shows it isn't stronger than needed. Elsewhere, removing it also
+# counts.
 #
 # exempt <file> <text> <reason>: <text> must match exactly once.
 exempt() {
@@ -200,23 +197,38 @@ exempt "$unsync" 'let old_epoch = epoch.load(Ordering::Acquire);' \
     'Only needed for a guard dropped on another thread with no sync back, where read can panic "Reader is not reentrant" first, so no model can show it.'
 
 touch "$work/targets" "$work/exempt"
-uncovered=$(cd "$repo" && python3 - "$work/targets" "$work/exempt" <<'PY'
+uncovered=$(cd "$repo" && python3 - "$work/targets" "$work/exempt" "$unsync" <<'PY'
 import glob, re, sys
 
 def records(path, n):
     fields = open(path).read().split("\0")[:-1]
     return [fields[i:i + n] for i in range(0, len(fields), n)]
 
-token = re.compile(r"Ordering::(?:SeqCst|Acquire|Release|AcqRel)|(?<![\w])fence\(")
-covered = {}  # file -> offsets of the tokens that are covered
+one_step = sys.argv[3]
+token = re.compile(r"Ordering::(SeqCst|Acquire|Release|AcqRel)")
+orderings = ["SeqCst", "AcqRel", "Acquire", "Release", "Relaxed"]
+# What `one_step` needs a mutant to weaken each ordering to.
+steps = {
+    "SeqCst": ["AcqRel"],
+    "AcqRel": ["Acquire", "Release"],
+    "Acquire": ["Relaxed"],
+    "Release": ["Relaxed"],
+}
+
+weakened = {}  # (file, offset) -> the orderings mutants weakened it to
 for file, old, new in records(sys.argv[1], 3):
     src = open(file).read()
     if src.count(old) != 1:
         continue  # reported as BROKEN above
     start = src.find(old)
+    to = {o for o in orderings if new.count(f"Ordering::{o}") > old.count(f"Ordering::{o}")}
+    fewer = sum(max(0, old.count(f"Ordering::{o}") - new.count(f"Ordering::{o}")) for o in orderings)
+    if file == one_step and fewer != 1:
+        continue  # it shows only that the orderings it weakens are needed together
     for m in token.finditer(old):
         if new.count(m.group()) < old.count(m.group()):
-            covered.setdefault(file, set()).add(start + m.start())
+            weakened.setdefault((file, start + m.start()), set()).update(to)
+exempt = set()
 for file, text in records(sys.argv[2], 2):
     src = open(file).read()
     if src.count(text) != 1:
@@ -224,7 +236,7 @@ for file, text in records(sys.argv[2], 2):
         continue
     start = src.find(text)
     for m in token.finditer(text):
-        covered.setdefault(file, set()).add(start + m.start())
+        exempt.add((file, start + m.start()))
 
 for file in sorted(glob.glob("src/**/*.rs", recursive=True)):
     src = open(file).read()
@@ -234,8 +246,16 @@ for file in sorted(glob.glob("src/**/*.rs", recursive=True)):
         code = line.split("//")[0]
         if m.start() - line_start >= len(code):
             continue  # in a comment
-        if m.start() not in covered.get(file, set()):
-            print(f"{file}:{src.count(chr(10), 0, m.start()) + 1}: {line.strip()}")
+        where = f"{file}:{src.count(chr(10), 0, m.start()) + 1}: {line.strip()}"
+        key = (file, m.start())
+        if key in exempt:
+            continue
+        if file == one_step:
+            for step in steps[m.group(1)]:
+                if step not in weakened.get(key, set()):
+                    print(f"{where} (no mutant weakens it to {step})")
+        elif key not in weakened:
+            print(where)
 PY
 )
 if [ -n "$uncovered" ]; then

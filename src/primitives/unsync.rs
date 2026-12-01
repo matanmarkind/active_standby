@@ -308,10 +308,9 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
     fn drop(&mut self) {
         // The writer may mutate the table as soon as the epoch says we're done.
         self.active_table.end();
-        // Relaxed: this reads the odd epoch stored when the guard was taken.
-        // If the guard has since moved to another thread, whatever moved it
-        // already synchronized with that thread, so nothing else needs
-        // acquiring here.
+        // Reads the odd epoch stored when the guard was taken. Relaxed: that
+        // store is this thread's own, or else sending the guard here ordered
+        // it before this load.
         let old_epoch = self.epoch.load(Ordering::Relaxed);
         debug_assert_eq!(old_epoch % 2, 1);
         // Release is required: it pairs with the Writer's Acquire loads of
@@ -693,11 +692,12 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
         for (&id, table_and_epoch) in &writer.readers.lock().by_id {
             // Swap the active table for each Reader.
             //
-            // Release, so that a Reader whose Acquire load sees the new pointer
-            // also sees our updates to that table. The handshake with the
-            // Reader (see `Reader::read`) relies on the fence below, not on
-            // this being SeqCst. The swap never fails, so the failure ordering
-            // is Relaxed.
+            // Release is required, so that a Reader whose Acquire load sees
+            // the new pointer also sees our updates to that table. No Acquire:
+            // only the Writer stores `table`, under the writer lock, which we
+            // hold. The handshake with the Reader (see `Reader::read`) relies
+            // on the fence below, not on this being SeqCst. The swap never
+            // fails, so its failure ordering is Relaxed.
             let res = table_and_epoch.table.compare_exchange(
                 writer.standby_table,
                 writer.active_table,
