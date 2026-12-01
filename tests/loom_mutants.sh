@@ -2,8 +2,9 @@
 
 # Mutation check for the loom models (tests/loom.rs). Each mutant below breaks
 # one thing that keeps readers and the writer off the same table at the same
-# time, and the loom models must catch every one of them. See "Testing" in the
-# README for why this exists and why it is done this way.
+# time, or that lets the writer finish waiting for readers, and the loom models
+# must catch every one of them. See "Testing" in the README for why this exists
+# and why it is done this way.
 #
 # Works on a temporary copy of the crate, so the working tree is never touched.
 # Each mutant is applied to that copy, checked, then reverted. They share one
@@ -15,11 +16,9 @@
 # targets changes, it reports BROKEN instead of passing silently: update it.
 #
 # A mutant only counts as killed if the models fail with the message it
-# expects (an extended regex), normally one of loom's errors for a table read
-# and written at once (see `race` below). Any other failure (an assert on a
-# table's value, loom giving up on a model that spins forever, an unrelated
-# panic) is reported as WRONG KILL: the models failed, but not by catching the
-# race.
+# expects (an extended regex, `race` or `hang` below). Any other failure (an
+# assert on a table's value, an unrelated panic) is reported as WRONG KILL: the
+# models failed, but not by catching the bug.
 
 set -uo pipefail
 
@@ -41,6 +40,9 @@ unsync=src/primitives/unsync.rs
 # ("Causality violation"), or one starts while the other is still in progress
 # on another thread ("currently reading from cell").
 race='Causality violation: Concurrent|currently (reading from|writing to) cell'
+
+# Loom's message when a model never finishes, e.g. a writer that waits forever.
+hang='Model exceeded maximum number of branches'
 
 killed=0
 failures=()
@@ -184,6 +186,10 @@ mutant unsync_swap_epoch_relaxed "$unsync" "$race" \
 mutant unsync_guard_drop_relaxed "$unsync" "$race" \
     'self.epoch.store(old_epoch + 1, Ordering::Release);' \
     'self.epoch.store(old_epoch + 1, Ordering::Relaxed);'
+
+mutant unsync_reader_id_reused "$unsync" "$hang" \
+    'let id = self.next_id;' \
+    'let id = (0..).find(|id| !self.by_id.contains_key(id)).unwrap();'
 
 # Coverage: every non-Relaxed ordering in src/ needs a mutant above (see
 # "Testing" in the README).
