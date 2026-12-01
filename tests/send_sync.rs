@@ -44,11 +44,12 @@ assert_not_impl_any!(unsync::collections::AsVecHandle<i32>: Sync);
 assert_not_impl_any!(unsync::collections::AsVecHandle<SendNotSync>: Send);
 assert_not_impl_any!(unsync::collections::AsHashMapHandle<i32, Neither>: Send);
 
-// sync::AsLockReadGuard behaves like `&T` (as does unsync::AsLockReadGuard):
-// `Send` and `Sync` if `T: Sync`. Dropping it on another thread is fine since it
-// decrements the exact counter it incremented.
-assert_impl_all!(sync::AsLockReadGuard<'static, i32>: Send, Sync);
-assert_impl_all!(sync::AsLockReadGuard<'static, SyncNotSend>: Send, Sync);
+// The read guards behave like `RwLockReadGuard`: never `Send`, `Sync` if
+// `T: Sync`.
+assert_impl_all!(sync::AsLockReadGuard<'static, i32>: Sync);
+assert_impl_all!(sync::AsLockReadGuard<'static, SyncNotSend>: Sync);
+assert_not_impl_any!(sync::AsLockReadGuard<'static, i32>: Send);
 assert_not_impl_any!(sync::AsLockReadGuard<'static, SendNotSync>: Send, Sync);
-assert_not_impl_any!(sync::AsLockReadGuard<'static, Neither>: Send, Sync);
-assert_impl_all!(unsync::AsLockReadGuard<'static, i32>: Send, Sync);
+assert_impl_all!(unsync::AsLockReadGuard<'static, i32>: Sync);
+assert_not_impl_any!(unsync::AsLockReadGuard<'static, i32>: Send);
+assert_not_impl_any!(unsync::AsLockReadGuard<'static, SendNotSync>: Send, Sync);

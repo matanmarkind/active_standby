@@ -107,6 +107,9 @@ pub struct AsLockReadGuard<'r, T> {
 
     // Incremented on Drop.
     epoch: &'r AtomicU64,
+
+    // `!Send` but `Sync`, for the reasons on `sync::AsLockReadGuard::_not_send`.
+    _not_send: std::marker::PhantomData<std::sync::MutexGuard<'static, ()>>,
 }
 
 /// The panic message of `write` (and of `update_tables`) on a poisoned lock.
@@ -278,6 +281,7 @@ impl<T> Reader<T> {
             // table until the guard is dropped.
             active_table: unsafe { active_table.read() },
             epoch,
+            _not_send: std::marker::PhantomData,
         }
     }
 }

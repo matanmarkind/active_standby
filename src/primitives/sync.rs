@@ -147,16 +147,20 @@ pub struct AsLock<T> {
     _send_sync_like_rwlock: PhantomData<std::sync::RwLock<T>>,
 }
 
-/// Guard used for reading the active table. Like the unsync read guard, this
-/// is `Send` and `Sync` when `T: Sync`, so it may be dropped on a different
-/// thread than the one that created it. Note that holding a read guard across
-/// an `.await` (or for a long time in general) blocks the writer from taking
-/// the next write guard.
+/// Guard used for reading the active table. Holding one across an `.await`
+/// (or for a long time in general) blocks the writer from taking the next
+/// write guard.
 pub struct AsLockReadGuard<'r, T> {
     data: TrackedRef<'r, T>,
-    // The exact shard incremented in `read`, so the decrement is correct no
-    // matter which thread drops the guard.
+    // The shard incremented in `read`, decremented on drop.
     counter: &'r AtomicUsize,
+
+    // `!Send`, like std's read guards. A guard belongs with the thread that
+    // took it: the main use of sending one, holding it across an `.await`,
+    // only stalls the writer. And since a thread's guards stay on it, a thread
+    // waiting on its own guard can be detected rather than deadlocking. Still
+    // `Sync` when `T: Sync`, so scoped threads can share `&guard`.
+    _not_send: PhantomData<std::sync::MutexGuard<'static, ()>>,
 }
 
 /// Guard used for updating the tables.
@@ -322,6 +326,7 @@ impl<T> AsLock<T> {
                     // it until the guard (which decrements it) is dropped.
                     data: unsafe { table.data.read() },
                     counter,
+                    _not_send: PhantomData,
                 };
             }
 

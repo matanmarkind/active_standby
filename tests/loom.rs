@@ -257,35 +257,4 @@ mod loom_tests {
             assert_eq!(*table.read(), 3);
         });
     }
-
-    // A sync read guard is `Send`, so it may be dropped on a thread with a
-    // different reader shard. It must release the shard it was taken on, or the
-    // writer, which is waiting for it, would never see the guard go. Unlike the
-    // unit test of the same name, the writer here waits while the guard is used
-    // and dropped on the other thread, so loom also checks that the guard's reads
-    // happen before the writer's mutation.
-    #[test]
-    fn sync_read_guard_dropped_on_other_thread() {
-        bounded_model(|| {
-            // Read guards borrow the lock, and loom has no scoped threads, so
-            // leak it to move a guard to another thread.
-            let table: &'static AsLock<i32> = Box::leak(Box::new(AsLock::with_shards(1, 2)));
-            let rg = table.read();
-            table.write().update_tables(AddOne {});
-
-            let reader_handle = thread::spawn(move || {
-                // Read first so that this thread claims its own shard (thread
-                // indices are handed out in order under loom).
-                assert_eq!(*table.read(), 2);
-                assert_eq!(*rg, 1);
-                drop(rg);
-            });
-
-            // Waits for `rg`, wherever it is dropped.
-            table.write().update_tables(AddOne {});
-
-            assert!(reader_handle.join().is_ok());
-            assert_eq!(*table.read(), 3);
-        });
-    }
 }
