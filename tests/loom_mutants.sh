@@ -195,30 +195,17 @@ mutant unsync_guard_drop_relaxed "$unsync" "$race" \
     'self.epoch.store(old_epoch + 1, Ordering::Relaxed);'
 
 # Coverage: every non-Relaxed ordering and every fence in src/ must be weakened
-# or removed by some mutant above, or be exempt below with a reason, so that a
-# new ordering can't land without a mutant showing the models need it. A
-# mutant covers an ordering if its target text contains it and its
-# replacement has fewer of that ordering (or fence) than the target.
-#
-# exempt <file> <text> <reason>: <text> must match exactly once.
-exempt() {
-    printf '%s\0%s\0' "$1" "$2" >>"$work/exempt"
-}
-
-exempt "$unsync" 'let old_epoch = epoch.load(Ordering::Acquire);' \
-    'Only needed for a guard dropped on another thread with no sync back, where read can panic "Reader is not reentrant" first, so no model can show it.'
-
-touch "$work/targets" "$work/exempt"
-uncovered=$(cd "$repo" && python3 - "$work/targets" "$work/exempt" <<'PY'
+# or removed by some mutant above, so that a new ordering can't land without a
+# mutant showing the models need it. A mutant covers an ordering if its target
+# text contains it and its replacement has fewer of that ordering (or fence)
+# than the target.
+uncovered=$(cd "$repo" && python3 - "$work/targets" <<'PY'
 import glob, re, sys
-
-def records(path, n):
-    fields = open(path).read().split("\0")[:-1]
-    return [fields[i:i + n] for i in range(0, len(fields), n)]
 
 token = re.compile(r"Ordering::(?:SeqCst|Acquire|Release|AcqRel)|(?<![\w])fence\(")
 covered = {}  # file -> offsets of the tokens that are covered
-for file, old, new in records(sys.argv[1], 3):
+fields = open(sys.argv[1]).read().split("\0")[:-1]
+for file, old, new in zip(fields[0::3], fields[1::3], fields[2::3]):
     src = open(file).read()
     if src.count(old) != 1:
         continue  # reported as BROKEN above
@@ -226,14 +213,6 @@ for file, old, new in records(sys.argv[1], 3):
     for m in token.finditer(old):
         if new.count(m.group()) < old.count(m.group()):
             covered.setdefault(file, set()).add(start + m.start())
-for file, text in records(sys.argv[2], 2):
-    src = open(file).read()
-    if src.count(text) != 1:
-        print(f"{file}: exempt text matches {src.count(text)} times, expected 1: {text!r}")
-        continue
-    start = src.find(text)
-    for m in token.finditer(text):
-        covered.setdefault(file, set()).add(start + m.start())
 
 for file in sorted(glob.glob("src/**/*.rs", recursive=True)):
     src = open(file).read()
@@ -249,7 +228,7 @@ PY
 )
 if [ -n "$uncovered" ]; then
     echo
-    echo "Orderings no mutant checks (add a mutant, or an exemption with a reason):"
+    echo "Orderings no mutant checks:"
     printf '%s\n' "$uncovered" | sed 's/^/  /'
     failures+=("coverage")
 fi
