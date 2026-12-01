@@ -375,6 +375,10 @@ impl<T> Writer<T> {
     /// a swap, we may have a `Reader` pointing to the `standby_table`. This is
     /// covered though since Writer single threaded (enforced by `AsLockHandle`).
     pub fn new_reader(&mut self) -> Reader<T> {
+        #[cfg(loom)]
+        if !self.blocking_readers.is_empty() {
+            loom_coverage::hit(loom_coverage::Event::NewReaderWhileWaitPending);
+        }
         let readers = Arc::clone(&self.readers);
 
         let sync_state = Arc::new(TableAndEpoch {
