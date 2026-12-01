@@ -15,31 +15,81 @@ pub(crate) use std::sync::Arc;
 
 // Wrap Mutex since loom and parking_lot have different APIs (loom poisons on error).
 #[cfg(loom)]
-pub(crate) type InnerMutex<T> = loom::sync::Mutex<T>;
+type InnerMutex<T> = loom::sync::Mutex<T>;
 #[cfg(loom)]
-pub(crate) type MutexGuard<'a, T> = loom::sync::MutexGuard<'a, T>;
+type InnerMutexGuard<'a, T> = loom::sync::MutexGuard<'a, T>;
 #[cfg(not(loom))]
-pub(crate) type InnerMutex<T> = parking_lot::Mutex<T>;
+type InnerMutex<T> = parking_lot::Mutex<T>;
 #[cfg(not(loom))]
-pub(crate) type MutexGuard<'a, T> = parking_lot::MutexGuard<'a, T>;
+type InnerMutexGuard<'a, T> = parking_lot::MutexGuard<'a, T>;
+
+pub(crate) const REENTRANT: &str =
+    "this thread already holds this lock's write guard, so taking it again would deadlock";
+
+// The addresses of the `Mutex`es this thread holds, so that locking one again
+// panics instead of deadlocking. The writer lock is held by write guards, which
+// are `!Send`, so this list is exact.
+#[cfg(not(loom))]
+std::thread_local! {
+    static HELD: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(loom)]
+loom::thread_local! {
+    static HELD: std::cell::RefCell<Vec<usize>> = std::cell::RefCell::new(Vec::new());
+}
 
 #[derive(Default)]
 pub(crate) struct Mutex<T> {
     inner: InnerMutex<T>,
 }
 
+pub(crate) struct MutexGuard<'a, T> {
+    inner: InnerMutexGuard<'a, T>,
+    addr: usize,
+}
+
 impl<T> Mutex<T> {
     pub fn lock(&self) -> MutexGuard<'_, T> {
+        let addr = std::ptr::from_ref(self) as usize;
+        assert!(
+            !HELD.with(|held| held.borrow().contains(&addr)),
+            "{REENTRANT}"
+        );
         #[cfg(loom)]
-        return self.inner.lock().unwrap();
+        let inner = self.inner.lock().unwrap();
         #[cfg(not(loom))]
-        return self.inner.lock();
+        let inner = self.inner.lock();
+        HELD.with(|held| held.borrow_mut().push(addr));
+        MutexGuard { inner, addr }
     }
 
     pub fn new(t: T) -> Mutex<T> {
         Mutex {
             inner: InnerMutex::new(t),
         }
+    }
+}
+
+impl<T> Drop for MutexGuard<'_, T> {
+    fn drop(&mut self) {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            let i = held.iter().position(|&addr| addr == self.addr).unwrap();
+            held.swap_remove(i);
+        });
+    }
+}
+
+impl<T> std::ops::Deref for MutexGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T> std::ops::DerefMut for MutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
     }
 }
 
