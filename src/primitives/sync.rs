@@ -349,6 +349,11 @@ impl<T> AsLock<T> {
     ///    it, then yields and sleeps (up to 1 ms at a time) instead of burning a core.
     /// 3. Replaying all of the updates that were applied to the last write guard.
     ///
+    /// # Deadlocks
+    ///
+    /// If the calling thread holds a write guard, or a read guard taken before
+    /// the last write guard was dropped, since this waits for those to drop.
+    ///
     /// # Panics
     ///
     /// If the lock is poisoned: an earlier update panicked partway through
