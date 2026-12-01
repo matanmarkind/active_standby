@@ -30,6 +30,10 @@ harness = false
 [target.'cfg(loom)'.dependencies]
 loom = "0.7.3"
 
+# Generates the larger loom models in tests/loom.rs.
+[target.'cfg(loom)'.dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
 # Each unsafe op inside an `unsafe fn` still needs its own `unsafe {}` block

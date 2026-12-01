@@ -168,6 +168,8 @@ mod loom_tests {
         use active_standby::loom_coverage;
         use active_standby::unsync::AsLockHandle;
         use loom::thread;
+        use proptest::prelude::*;
+        use std::time::Duration;
 
         /// Something a thread does with its own handle.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,11 +311,14 @@ mod loom_tests {
             assert_eq!(*main.handle.read(), max, "the tables diverged");
         }
 
-        /// Runs `program` under loom, printing it if it fails.
-        /// `LOOM_MAX_PREEMPTIONS` is ignored: each scope sets its own bound.
-        fn check(program: &Program, preemption_bound: usize) {
+        /// Runs `program` under loom, printing it if it fails. Past
+        /// `max_duration`, loom stops exploring and passes.
+        /// `LOOM_MAX_PREEMPTIONS` and `LOOM_MAX_DURATION` are ignored: each tier
+        /// sets its own bounds.
+        fn check(program: &Program, preemption_bound: usize, max_duration: Option<Duration>) {
             let mut builder = loom::model::Builder::new();
             builder.preemption_bound = Some(preemption_bound);
+            builder.max_duration = max_duration;
             let model = program.clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 builder.check(move || run(&model));
@@ -437,7 +442,7 @@ mod loom_tests {
             let start = std::time::Instant::now();
             loom_coverage::reset();
             for program in &programs {
-                check(program, scope.preemption_bound);
+                check(program, scope.preemption_bound, None);
             }
             let counts = loom_coverage::take();
             eprintln!("{} programs in {:?}", programs.len(), start.elapsed());
@@ -460,6 +465,95 @@ mod loom_tests {
         #[ignore = "takes several minutes"]
         fn exhaustive_full() {
             exhaustive(&FULL);
+        }
+
+        // `sampled_large`: random programs from a scope too big to run
+        // exhaustively. LARGE_MAX_THREADS counts main and the threads ops
+        // start. A case that runs out of LARGE_MAX_DURATION fails, having
+        // explored only some of its schedules.
+        const LARGE_PREEMPTION_BOUND: usize = 3;
+        const LARGE_MAX_DURATION: Duration = Duration::from_hours(2);
+        const LARGE_MAX_THREADS: usize = 4;
+        const LARGE_MAX_OPS: usize = 8;
+        const LARGE_MAX_OPS_PER_THREAD: usize = 4;
+
+        fn op() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                4 => Just(Op::Read),
+                4 => Just(Op::Write),
+                1 => Just(Op::Reclone),
+                1 => Just(Op::MoveHandle),
+            ]
+        }
+
+        /// Turns the ops that start a thread into `Read`s once
+        /// `LARGE_MAX_THREADS` is reached.
+        fn fit_thread_limit(mut program: Program) -> Program {
+            let mut helpers_left = LARGE_MAX_THREADS - 1 - program.spawned.len();
+            let ops = program
+                .main
+                .iter_mut()
+                .chain(program.spawned.iter_mut().flatten());
+            for op in ops {
+                if *op == Op::MoveHandle {
+                    if helpers_left == 0 {
+                        *op = Op::Read;
+                    } else {
+                        helpers_left -= 1;
+                    }
+                }
+            }
+            program
+        }
+
+        fn program() -> impl Strategy<Value = Program> {
+            let main = prop::collection::vec(op(), 0..=LARGE_MAX_OPS_PER_THREAD);
+            let thread = prop::collection::vec(op(), 1..=LARGE_MAX_OPS_PER_THREAD);
+            let spawned = prop::collection::vec(thread, 1..LARGE_MAX_THREADS);
+            (0..=2usize, main, spawned)
+                .prop_map(|(held_guards, main, spawned)| {
+                    fit_thread_limit(Program {
+                        held_guards,
+                        main,
+                        spawned,
+                    })
+                })
+                .prop_filter("too many ops", |program| {
+                    program.concurrent_ops().count() <= LARGE_MAX_OPS
+                })
+                .prop_filter("nothing to race", Program::is_interesting)
+        }
+
+        /// Proptest's config from the `PROPTEST_*` environment variables, with
+        /// smaller defaults for the case count and shrink time.
+        fn config() -> ProptestConfig {
+            let mut config = ProptestConfig {
+                failure_persistence: None,
+                ..ProptestConfig::default()
+            };
+            if std::env::var_os("PROPTEST_CASES").is_none() {
+                config.cases = 10;
+            }
+            // Each shrink step reruns loom, for up to LARGE_MAX_DURATION.
+            if std::env::var_os("PROPTEST_MAX_SHRINK_TIME").is_none() {
+                config.max_shrink_time = 10 * 60 * 1000;
+            }
+            config
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+            #[test]
+            #[ignore = "a case can take minutes"]
+            fn sampled_large(program in program()) {
+                let start = std::time::Instant::now();
+                check(&program, LARGE_PREEMPTION_BOUND, Some(LARGE_MAX_DURATION));
+                assert!(
+                    start.elapsed() < LARGE_MAX_DURATION,
+                    "not complete at {LARGE_PREEMPTION_BOUND} preemptions in \
+                     {LARGE_MAX_DURATION:?}, so the scope is too big"
+                );
+            }
         }
     }
 }
