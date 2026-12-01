@@ -231,12 +231,10 @@ impl<T> Reader<T> {
 
         // 2. Lock the active table.
         //
-        // Acquire: the last store to `epoch` may have come from a guard dropped
-        // on another thread (guards are `Send`). Acquiring that Release store
-        // orders that thread's reads of the table before our increment below,
-        // and so, through our own guard's Release, before the Writer's next
-        // mutation, in case the Writer only ever sees our stores.
-        let old_epoch = epoch.load(Ordering::Acquire);
+        // Relaxed: only the thread holding this reader's handle stores `epoch`
+        // (guards are `!Send`, and the handle can't move while one borrows it),
+        // and moving the handle synchronizes, so this sees the last store.
+        let old_epoch = epoch.load(Ordering::Relaxed);
         assert_eq!(old_epoch % 2, 0, "Reader is not reentrant");
 
         // The reader must update the epoch before taking the table. This
@@ -312,10 +310,7 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
     fn drop(&mut self) {
         // The writer may mutate the table as soon as the epoch says we're done.
         self.active_table.end();
-        // Relaxed: this reads the odd epoch stored when the guard was taken.
-        // If the guard has since moved to another thread, whatever moved it
-        // already synchronized with that thread, so nothing else needs
-        // acquiring here.
+        // Relaxed: this thread stored the odd epoch when it took the guard.
         let old_epoch = self.epoch.load(Ordering::Relaxed);
         debug_assert_eq!(old_epoch % 2, 1);
         // Release is required: it pairs with the Writer's Acquire loads of
