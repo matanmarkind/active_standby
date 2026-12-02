@@ -319,6 +319,8 @@ impl<T> AsLock<T> {
             }
             fence(Ordering::SeqCst);
             if self.active_table.0.load(Ordering::Acquire) == table_ptr {
+                #[cfg(debug_assertions)]
+                track_read_guard(std::ptr::from_ref(counter) as usize, table_ptr as usize);
                 return AsLockReadGuard {
                     // SAFETY: The writer only mutates the standby table, after
                     // waiting for its counters to reach 0. This table is
@@ -357,7 +359,8 @@ impl<T> AsLock<T> {
     /// # Deadlocks
     ///
     /// If the calling thread holds a read guard taken before the last write
-    /// guard was dropped, since this waits for those to drop.
+    /// guard was dropped, since this waits for those to drop. Debug builds
+    /// panic instead.
     ///
     /// # Panics
     ///
@@ -393,6 +396,11 @@ impl<T> AsLock<T> {
         // this load, and the last writer's updates to the table, after the
         // last swap.
         let standby = unsafe { &*self.standby_table.load(Ordering::Relaxed) };
+        #[cfg(debug_assertions)]
+        assert!(
+            !holds_read_guard(|_, table| table == std::ptr::from_ref(standby) as usize),
+            "{STALE_READ_GUARD}"
+        );
 
         // Wait for `AsLockReadGuard`s which exist from before the last swap.
         // Each shard only needs to be seen at 0 once: any reader incrementing
@@ -510,6 +518,8 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
         // The writer may mutate the data as soon as the counter is released.
         self.data.end();
         self.counter.fetch_sub(1, Ordering::Release);
+        #[cfg(debug_assertions)]
+        untrack_read_guard(std::ptr::from_ref(self.counter) as usize);
     }
 }
 

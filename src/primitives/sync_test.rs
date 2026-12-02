@@ -48,6 +48,20 @@ fn reentry_under_write_guard_panics() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn write_under_stale_read_guard_panics() {
+    let aslock = AsLock::<i32>::default();
+    let _rg = aslock.read();
+    // Swaps the tables, leaving `_rg` on the standby table.
+    drop(aslock.write());
+    assert_eq!(panic_message(|| drop(aslock.write())), STALE_READ_GUARD);
+    assert_eq!(
+        panic_message(|| drop(format!("{aslock:?}"))),
+        STALE_READ_GUARD
+    );
+}
+
+#[test]
 fn publish_update() {
     let aslock = Arc::new(AsLock::<Vec<i32>>::default());
     assert_eq!(aslock.read().len(), 0);
