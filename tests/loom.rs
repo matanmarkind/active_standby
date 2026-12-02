@@ -408,10 +408,32 @@ mod loom_tests {
             programs
         }
 
-        /// Runs every program in `scope`, and fails if together they miss a
-        /// path `loom_coverage` counts.
+        /// Set to `index/count` to run only every `count`th program, from the
+        /// `index`th (counting from 1), so that copies of a test can split its
+        /// programs (see `tests/loom_parallel.sh`).
+        const SHARD: &str = "LOOM_EXHAUSTIVE_SHARD";
+
+        fn shard() -> Option<(usize, usize)> {
+            let shard = std::env::var(SHARD).ok()?;
+            let parsed = shard
+                .split_once('/')
+                .and_then(|(index, count)| Some((index.parse().ok()?, count.parse().ok()?)));
+            match parsed {
+                Some((index, count)) if (1..=count).contains(&index) => Some((index, count)),
+                _ => panic!("{SHARD} must be index/count, with 1 <= index <= count: {shard}"),
+            }
+        }
+
+        /// Runs every program in `scope`, or this copy's share of them
+        /// (`SHARD`). If it ran them all, fails if together they miss a path
+        /// `loom_coverage` counts.
         fn exhaustive(scope: &Scope) {
-            let programs = programs(scope);
+            let (shard_index, shard_count) = shard().unwrap_or((1, 1));
+            let programs: Vec<_> = programs(scope)
+                .into_iter()
+                .skip(shard_index - 1)
+                .step_by(shard_count)
+                .collect();
             let start = std::time::Instant::now();
             loom_coverage::reset();
             for program in &programs {
@@ -419,6 +441,9 @@ mod loom_tests {
             }
             let counts = loom_coverage::take();
             eprintln!("{} programs in {:?}", programs.len(), start.elapsed());
+            if shard_count > 1 {
+                return;
+            }
             for (event, count) in &counts {
                 eprintln!("{count:>12}  {event:?}");
             }
