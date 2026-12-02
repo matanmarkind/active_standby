@@ -5,7 +5,7 @@ use std::fmt::Debug;
 /// `BTreeSet`'s `==` compares the elements in sorted order, which is the order
 /// readers iterate in, and a `BTreeSet` has no capacity, so `==` covers it all.
 #[track_caller]
-fn assert_identical<T: PartialEq + Debug>(standby: &BTreeSet<T>, active: &BTreeSet<T>) {
+fn assert_identical<T: PartialEq + Debug>(active: &BTreeSet<T>, standby: &BTreeSet<T>) {
     assert_eq!(
         standby, active,
         "the two tables diverged (standby, then active)"
@@ -24,16 +24,7 @@ mod unsync_test {
         expected: &BTreeSet<T>,
     ) {
         assert_eq!(*table.read(), *expected);
-        {
-            // Taking the write guard replays the pending updates on the
-            // standby table, while readers still see the active table, so the
-            // two can be compared directly.
-            let wg = table.write();
-            assert_identical(&wg, &table.read());
-        }
-        // Dropping the write guard swapped the tables, so readers now see the
-        // one it updated.
-        assert_eq!(*table.read(), *expected);
+        table.compare_tables(assert_identical);
     }
 
     #[test]
@@ -160,16 +151,7 @@ mod sync_test {
     #[track_caller]
     fn assert_tables_eq<T: PartialEq + Debug>(table: &sync::AsLock<T>, expected: &BTreeSet<T>) {
         assert_eq!(*table.read(), *expected);
-        {
-            // Taking the write guard replays the pending updates on the
-            // standby table, while readers still see the active table, so the
-            // two can be compared directly.
-            let wg = table.write();
-            assert_identical(&wg, &table.read());
-        }
-        // Dropping the write guard swapped the tables, so readers now see the
-        // one it updated.
-        assert_eq!(*table.read(), *expected);
+        table.compare_tables(assert_identical);
     }
 
     #[test]

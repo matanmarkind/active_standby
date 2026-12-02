@@ -529,6 +529,9 @@ mod thread_index_test;
 ///
 /// drop(lock.write()); // Swaps the tables again.
 /// assert_eq!(*lock.read(), vec![1]); // The tables have diverged.
+///
+/// // A test can check for this.
+/// lock.compare_tables(|active, standby| assert_ne!(active, standby));
 /// ```
 ///
 /// The same goes for a return value whose `Drop` finishes the update, like the
@@ -546,6 +549,10 @@ mod thread_index_test;
 /// Storing `Arc<T>` elements to avoid keeping two copies of large values is
 /// fine, as long as no update mutates the `T` they point to, and updates only
 /// insert and remove elements.
+///
+/// Tests can check that updates keep the tables identical with
+/// [`sync::AsLock::compare_tables`](crate::sync::AsLock::compare_tables) or
+/// [`unsync::AsLockHandle::compare_tables`](crate::unsync::AsLockHandle::compare_tables).
 ///
 /// An update may panic. If it panics partway through updating a table, that
 /// table may be left half-updated, so the lock is poisoned: readers keep the

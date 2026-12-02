@@ -237,7 +237,7 @@ fn mutable_ref() {
 
     // This is bad and something clients must avoid. See comment on
     // UpdateTables trait for why this cannot be enforced by the library.
-    assert_ne!(*table.read(), *table.write());
+    table.compare_tables(|active, standby| assert_ne!(active, standby));
 }
 
 #[test]
@@ -280,22 +280,17 @@ fn panic_message(f: impl FnOnce()) -> String {
 #[track_caller]
 fn assert_tables_eq<T: PartialEq + std::fmt::Debug>(aslock: &AsLockHandle<Vec<T>>, expected: &[T]) {
     assert_eq!(*aslock.read(), expected);
-    {
-        // Taking the write guard replays the pending updates on the standby
-        // table, while readers still see the active table, so the two can be
-        // compared directly. The read guard is dropped first, before the swap.
-        let wg = aslock.write();
-        let rg = aslock.read();
-        assert_eq!(*wg, *rg, "the two tables diverged (standby, then active)");
+    aslock.compare_tables(|active, standby| {
         assert_eq!(
-            wg.capacity(),
-            rg.capacity(),
+            standby, active,
+            "the two tables diverged (standby, then active)"
+        );
+        assert_eq!(
+            standby.capacity(),
+            active.capacity(),
             "the two tables' capacities diverged (standby, then active)"
         );
-    }
-    // Dropping the write guard swapped the tables, so readers now see the one
-    // it updated.
-    assert_eq!(*aslock.read(), expected);
+    });
 }
 
 #[test]

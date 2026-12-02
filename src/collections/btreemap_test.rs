@@ -6,8 +6,8 @@ use std::fmt::Debug;
 /// readers iterate in, and a `BTreeMap` has no capacity, so `==` covers it all.
 #[track_caller]
 fn assert_identical<K: PartialEq + Debug, V: PartialEq + Debug>(
-    standby: &BTreeMap<K, V>,
     active: &BTreeMap<K, V>,
+    standby: &BTreeMap<K, V>,
 ) {
     assert_eq!(
         standby, active,
@@ -27,16 +27,7 @@ mod unsync_test {
         expected: &BTreeMap<K, V>,
     ) {
         assert_eq!(*table.read(), *expected);
-        {
-            // Taking the write guard replays the pending updates on the
-            // standby table, while readers still see the active table, so the
-            // two can be compared directly.
-            let wg = table.write();
-            assert_identical(&wg, &table.read());
-        }
-        // Dropping the write guard swapped the tables, so readers now see the
-        // one it updated.
-        assert_eq!(*table.read(), *expected);
+        table.compare_tables(assert_identical);
     }
 
     #[test]
@@ -186,16 +177,7 @@ mod sync_test {
         expected: &BTreeMap<K, V>,
     ) {
         assert_eq!(*table.read(), *expected);
-        {
-            // Taking the write guard replays the pending updates on the
-            // standby table, while readers still see the active table, so the
-            // two can be compared directly.
-            let wg = table.write();
-            assert_identical(&wg, &table.read());
-        }
-        // Dropping the write guard swapped the tables, so readers now see the
-        // one it updated.
-        assert_eq!(*table.read(), *expected);
+        table.compare_tables(assert_identical);
     }
 
     #[test]

@@ -9,8 +9,8 @@ use std::hash::Hash;
 /// different orders, so this catches those too, though not on every run.
 #[track_caller]
 fn assert_identical<K: Eq + Hash + Debug, V: PartialEq + Debug>(
-    standby: &HashMap<K, V>,
     active: &HashMap<K, V>,
+    standby: &HashMap<K, V>,
 ) {
     assert_eq!(
         standby.iter().collect::<Vec<_>>(),
@@ -37,16 +37,7 @@ mod unsync_test {
         expected: &HashMap<K, V>,
     ) {
         assert_eq!(*table.read(), *expected);
-        {
-            // Taking the write guard replays the pending updates on the
-            // standby table, while readers still see the active table, so the
-            // two can be compared directly.
-            let wg = table.write();
-            assert_identical(&wg, &table.read());
-        }
-        // Dropping the write guard swapped the tables, so readers now see the
-        // one it updated.
-        assert_eq!(*table.read(), *expected);
+        table.compare_tables(assert_identical);
     }
 
     #[test]
@@ -211,16 +202,7 @@ mod sync_test {
         expected: &HashMap<K, V>,
     ) {
         assert_eq!(*table.read(), *expected);
-        {
-            // Taking the write guard replays the pending updates on the
-            // standby table, while readers still see the active table, so the
-            // two can be compared directly.
-            let wg = table.write();
-            assert_identical(&wg, &table.read());
-        }
-        // Dropping the write guard swapped the tables, so readers now see the
-        // one it updated.
-        assert_eq!(*table.read(), *expected);
+        table.compare_tables(assert_identical);
     }
 
     #[test]

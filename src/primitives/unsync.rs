@@ -607,6 +607,18 @@ impl<T> AsLockHandle<T> {
             standby_table,
         }
     }
+
+    /// Calls `f` with the active table, then the standby table once the
+    /// pending updates are replayed on it, so that a test can check that its
+    /// updates keep the two identical (see [`UpdateTables`]).
+    ///
+    /// Takes a write guard and then a read guard, so it blocks, deadlocks and
+    /// panics as [`write`](Self::write) and [`read`](Self::read) do.
+    pub fn compare_tables<R>(&self, f: impl FnOnce(&T, &T) -> R) -> R {
+        let standby = self.write();
+        let active = self.read();
+        f(&active, &standby)
+    }
 }
 
 impl<T> AsLockHandle<T>

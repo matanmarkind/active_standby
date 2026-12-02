@@ -8,7 +8,7 @@ use std::hash::Hash;
 /// iteration order. Tables with different hashers tend to iterate in
 /// different orders, so this catches those too, though not on every run.
 #[track_caller]
-fn assert_identical<T: Eq + Hash + Debug>(standby: &HashSet<T>, active: &HashSet<T>) {
+fn assert_identical<T: Eq + Hash + Debug>(active: &HashSet<T>, standby: &HashSet<T>) {
     assert_eq!(
         standby.iter().collect::<Vec<_>>(),
         active.iter().collect::<Vec<_>>(),
@@ -34,16 +34,7 @@ mod unsync_test {
         expected: &HashSet<T>,
     ) {
         assert_eq!(*table.read(), *expected);
-        {
-            // Taking the write guard replays the pending updates on the
-            // standby table, while readers still see the active table, so the
-            // two can be compared directly.
-            let wg = table.write();
-            assert_identical(&wg, &table.read());
-        }
-        // Dropping the write guard swapped the tables, so readers now see the
-        // one it updated.
-        assert_eq!(*table.read(), *expected);
+        table.compare_tables(assert_identical);
     }
 
     #[test]
@@ -186,16 +177,7 @@ mod sync_test {
     #[track_caller]
     fn assert_tables_eq<T: Eq + Hash + Debug>(table: &sync::AsLock<T>, expected: &HashSet<T>) {
         assert_eq!(*table.read(), *expected);
-        {
-            // Taking the write guard replays the pending updates on the
-            // standby table, while readers still see the active table, so the
-            // two can be compared directly.
-            let wg = table.write();
-            assert_identical(&wg, &table.read());
-        }
-        // Dropping the write guard swapped the tables, so readers now see the
-        // one it updated.
-        assert_eq!(*table.read(), *expected);
+        table.compare_tables(assert_identical);
     }
 
     #[test]
