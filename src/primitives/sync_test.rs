@@ -500,3 +500,22 @@ fn panic_caught_within_guard_stays_poisoned() {
     assert_eq!(*aslock.read(), vec![1]);
     assert!(panic_message(|| drop(aslock.write())).contains("poisoned"));
 }
+
+#[test]
+fn read_while_write_guard_dropped_by_value() {
+    let aslock = AsLock::new(0);
+    let done = &std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..20 {
+                // By value, so the guard's fields stay live until `drop`
+                // returns, after its swap has let readers onto the table.
+                drop(aslock.write());
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            assert_eq!(*aslock.read(), 0);
+        }
+    });
+}
