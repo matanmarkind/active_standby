@@ -454,7 +454,7 @@ mod unsync_generated {
     }
 
     #[test]
-    #[ignore = "takes several minutes, the nightly workflow runs it"]
+    #[ignore = "takes minutes on one core, CI runs it with tests/loom_parallel.sh"]
     fn exhaustive_full() {
         exhaustive(&FULL);
     }
