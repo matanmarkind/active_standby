@@ -92,7 +92,11 @@ jobs:
           components: miri, rust-src
       - uses: Swatinem/rust-cache@v2
       - run: cargo +nightly miri setup
+      # Each seed schedules the threads differently, so a race in the
+      # multithreaded tests gets 16 chances to show, not one.
       - run: cargo +nightly miri test
+        env:
+          MIRIFLAGS: -Zmiri-many-seeds=0..16
 
   asan:
     name: AddressSanitizer
