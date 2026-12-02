@@ -62,6 +62,23 @@ fn write_under_stale_read_guard_panics() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn waiting_for_a_write_that_waits_on_this_thread_panics() {
+    let aslock = AsLock::<i32>::default();
+    let rg = aslock.read();
+    // Swaps the tables, leaving `rg` on the standby table.
+    drop(aslock.write());
+    thread::scope(|s| {
+        s.spawn(|| drop(aslock.write()));
+        while aslock.waiting_on.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            thread::yield_now();
+        }
+        assert_eq!(panic_message(|| drop(aslock.write())), STALE_READ_GUARD);
+        drop(rg);
+    });
+}
+
+#[test]
 fn publish_update() {
     let aslock = Arc::new(AsLock::<Vec<i32>>::default());
     assert_eq!(aslock.read().len(), 0);

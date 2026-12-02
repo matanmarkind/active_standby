@@ -76,6 +76,24 @@ fn write_under_stale_read_guard_panics() {
 }
 
 #[test]
+#[cfg(debug_assertions)]
+fn waiting_for_a_write_that_waits_on_this_thread_panics() {
+    let table = AsLockHandle::<i32>::default();
+    let writer = table.clone();
+    let rg = table.read();
+    // Swaps the tables, leaving `rg` on the standby table.
+    drop(table.write());
+    thread::scope(|s| {
+        s.spawn(move || drop(writer.write()));
+        while !table.reader.readers.lock().writer_waiting {
+            thread::yield_now();
+        }
+        assert_eq!(panic_message(|| drop(table.clone())), STALE_READ_GUARD);
+        drop(rg);
+    });
+}
+
+#[test]
 fn publish_update() {
     let table = AsLockHandle::<Vec<i32>>::new(vec![]);
     assert_eq!(table.read().len(), 0);

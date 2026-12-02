@@ -140,6 +140,12 @@ pub struct AsLock<T> {
     /// locking it must be done before any operation other that `read`.
     writer: Mutex<Writer<T>>,
 
+    // The table the writer is waiting for readers to leave, or 0, for
+    // `writer_waits_on_this_thread`. A std atomic, outside loom's models, so
+    // always SeqCst.
+    #[cfg(debug_assertions)]
+    waiting_on: std::sync::atomic::AtomicUsize,
+
     // Make `Send`/`Sync` only when `RwLock<T>` would be: `Send` needs
     // `T: Send`, `Sync` needs `T: Send + Sync`. Without this, the `AtomicPtr`
     // fields, which are `Send + Sync` for any `T`, make `AsLock` `Send + Sync`
@@ -236,8 +242,26 @@ impl<T> AsLock<T> {
                 ops_to_replay: Vec::new(),
                 poisoned: false,
             }),
+            #[cfg(debug_assertions)]
+            waiting_on: std::sync::atomic::AtomicUsize::new(0),
             _send_sync_like_rwlock: PhantomData,
         }
+    }
+
+    /// Whether the writer is waiting for a guard this thread holds, so that
+    /// waiting for the writer would deadlock. Only known in debug builds.
+    #[cfg(debug_assertions)]
+    fn writer_waits_on_this_thread(&self) -> bool {
+        // A stale value can't match our guards: those on the table it names
+        // were taken after the swap that followed the writer clearing it.
+        let table = self.waiting_on.load(std::sync::atomic::Ordering::SeqCst);
+        table != 0 && holds_read_guard(|_, guard_table| guard_table == table)
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[expect(clippy::unused_self, reason = "only known in debug builds")]
+    fn writer_waits_on_this_thread(&self) -> bool {
+        false
     }
 
     /// The number of reader shards per table.
@@ -381,7 +405,9 @@ impl<T> AsLock<T> {
     /// panicking.
     fn write_unless_poisoned(&self) -> Option<AsLockWriteGuard<'_, T>> {
         // Done first to ensure that writes are single threaded.
-        let mut writer = self.writer.lock();
+        let mut writer = self
+            .writer
+            .lock_unless(|| self.writer_waits_on_this_thread());
         if writer.poisoned {
             return None;
         }
@@ -400,6 +426,11 @@ impl<T> AsLock<T> {
         assert!(
             !holds_read_guard(|_, table| table == std::ptr::from_ref(standby) as usize),
             "{STALE_READ_GUARD}"
+        );
+        #[cfg(debug_assertions)]
+        self.waiting_on.store(
+            std::ptr::from_ref(standby) as usize,
+            std::sync::atomic::Ordering::SeqCst,
         );
 
         // Wait for `AsLockReadGuard`s which exist from before the last swap.
@@ -426,6 +457,9 @@ impl<T> AsLock<T> {
                 backoff.snooze();
             }
         }
+        #[cfg(debug_assertions)]
+        self.waiting_on
+            .store(0, std::sync::atomic::Ordering::SeqCst);
 
         // SAFETY: All readers have left the standby table, and none will use
         // it until the next swap (see above). `writer` guarantees this is the
@@ -492,9 +526,20 @@ where
     }
 }
 
+#[cfg_attr(
+    debug_assertions,
+    expect(
+        clippy::missing_fields_in_debug,
+        reason = "`waiting_on` is only for deadlock detection"
+    )
+)]
 impl<T: fmt::Debug> fmt::Debug for AsLock<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let num_ops_to_replay = self.writer.lock().ops_to_replay.len();
+        let num_ops_to_replay = self
+            .writer
+            .lock_unless(|| self.writer_waits_on_this_thread())
+            .ops_to_replay
+            .len();
         let mut d = f.debug_struct("AsLock");
         d.field("num_ops_to_replay", &num_ops_to_replay);
         // A poisoned lock's standby table may be half-updated, and `write`
