@@ -46,7 +46,7 @@ nothing to race, no write once the threads start or only one thread doing
 anything, are left out.
 
 This is an argument, not a proof. Two checks back it: the exhaustive tiers fail
-unless every path `loom_coverage` counts is taken, and the mutants
+unless every path `coverage` counts is taken, and the mutants
 (`tests/loom_mutants.py`) show that every ordering in `unsync` is needed by some
 program in `exhaustive_fast`.
 
@@ -78,8 +78,21 @@ split over 4 cores, and `sampled_large` nightly
     tests/loom_parallel.sh $(nproc) exhaustive_full
     PROPTEST_CASES=1 tests/loom_parallel.sh $(nproc) sampled_large
 
+## Outside loom
+
+`tests/stress.rs` runs the same ops for Miri and the sanitizers, which only see
+the schedules a run happens to take. A program that does each op once almost
+never overlaps two threads at the moment a bug needs, so its threads loop over
+the ops until all of them have finished. Its extra op, `ReadAcrossSwap`, does
+what the setup phase does here: it leaves a guard on the standby table, which a
+`Read` only does when a swap happens to land inside it. It then ends the
+waits on that guard in each of the three ways `coverage` tells apart. Under
+Miri, it fails unless every path `coverage` counts is taken.
+`tests/miri_mutants.py` checks it (see "Miri" in the root README).
+
 ## Changing the lock
 
-- A new branch in the protocol gets a `loom_coverage` event.
+- A new branch in the protocol gets a `coverage` event.
 - New shared state, or a new way to use a handle or guard, gets a row in the
-  table above, and an op if none reaches it.
+  table above, and an op if none reaches it, in both `tests/loom.rs` and
+  `tests/stress.rs`.

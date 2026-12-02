@@ -52,4 +52,7 @@ echo_and_run RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address \
 echo_and_run cargo clean
 echo_and_run cargo +nightly miri test --quiet
 
+# Check that the stress test fails under Miri on known Undefined Behavior.
+echo_and_run tests/miri_mutants.py
+
 echo_and_run cargo bench --quiet
