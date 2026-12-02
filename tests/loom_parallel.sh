@@ -4,9 +4,11 @@
 # or not, printing the output of any that fail.
 #
 #     $ tests/loom_parallel.sh 4 exhaustive_full
+#     $ PROPTEST_CASES=1 tests/loom_parallel.sh 4 sampled_large
 #
 # Each copy gets LOOM_EXHAUSTIVE_SHARD=<i>/<copies>, so the copies of an
-# exhaustive test split its programs between them.
+# exhaustive test split its programs between them. Other tests ignore it, so
+# copies of `sampled_large` each run their own random cases.
 
 set -uo pipefail
 
