@@ -162,9 +162,9 @@ mod primitives;
 
 pub use crate::types::UpdateTables;
 
-#[cfg(loom)]
+#[cfg(any(loom, miri))]
 #[doc(hidden)]
-pub mod loom_coverage;
+pub mod coverage;
 
 pub mod unsync {
 

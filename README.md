@@ -232,3 +232,23 @@ Writing the mutants into the source behind a `cfg` would keep them in sync
 with the code, but would also ship deliberate bugs in the crate. Instead,
 each replacement must match exactly once, so a mutant whose target code
 changed is reported as broken rather than silently doing nothing.
+
+### Miri
+
+Loom checks that readers and the writer never use a table at once. It doesn't
+check that the code follows Rust's rules for references while they share it:
+that nothing still holds a reference to a table, or a `Box` of it, once the
+other side may use it. Miri checks those rules, but only on the schedules a run
+happens to take, which rarely overlap two threads at the moment a bug needs.
+`tests/stress.rs` makes such overlaps common: its threads loop over every op on
+one lock until all of them have finished. CI runs it under 16 Miri seeds, and
+under the sanitizers.
+
+`tests/miri_mutants.py` checks it the way `tests/loom_mutants.py` checks the
+models. Wherever the code holds a table through a raw pointer or an
+`UnsafeCell`, it's because the plain type (a reference, a `Box`, the value
+itself) would promise Rust something that sharing the table breaks. Each
+mutant puts one plain type back, and the stress test must then fail with
+Miri's Undefined Behavior error.
+Every such field in `src/` needs a mutant, so a new one can't land without one
+showing that it's needed.

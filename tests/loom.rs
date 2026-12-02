@@ -158,7 +158,7 @@ fn sync_write_waits_for_reader_two_shards() {
 // do, and why these ops are enough.
 mod unsync_generated {
     use super::{AddOne, LeakOnPanic};
-    use active_standby::loom_coverage;
+    use active_standby::coverage;
     use active_standby::unsync::AsLockHandle;
     use loom::thread;
     use proptest::prelude::*;
@@ -423,7 +423,7 @@ mod unsync_generated {
 
     /// Runs every program in `scope`, or this copy's share of them
     /// (`SHARD`). If it ran them all, fails if together they miss a path
-    /// `loom_coverage` counts.
+    /// `coverage` counts.
     fn exhaustive(scope: &Scope) {
         let (shard_index, shard_count) = shard().unwrap_or((1, 1));
         let programs: Vec<_> = programs(scope)
@@ -432,11 +432,11 @@ mod unsync_generated {
             .step_by(shard_count)
             .collect();
         let start = std::time::Instant::now();
-        loom_coverage::reset();
+        coverage::reset();
         for program in &programs {
             check(program, scope.preemption_bound, None);
         }
-        let counts = loom_coverage::take();
+        let counts = coverage::take();
         eprintln!("{} programs in {:?}", programs.len(), start.elapsed());
         if shard_count > 1 {
             return;
