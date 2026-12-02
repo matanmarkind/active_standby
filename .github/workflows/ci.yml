@@ -71,7 +71,7 @@ jobs:
   loom:
     name: Loom (nightly)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 15
     env:
       RUSTFLAGS: --cfg loom
     steps:
