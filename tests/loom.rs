@@ -179,6 +179,9 @@ mod loom_tests {
             /// Replaces the handle with a clone of it: registers a new reader,
             /// then drops the old one.
             Reclone,
+            /// Moves the handle to a new thread, which does the rest of this
+            /// thread's ops. Joins that thread.
+            MoveHandle,
         }
 
         #[derive(Clone, Debug)]
@@ -201,7 +204,8 @@ mod loom_tests {
             }
 
             fn num_threads(&self) -> usize {
-                1 + self.spawned.len()
+                let helpers = self.concurrent_ops().filter(|&op| op == Op::MoveHandle);
+                1 + self.spawned.len() + helpers.count()
             }
 
             fn total_updates(&self) -> i32 {
@@ -220,7 +224,8 @@ mod loom_tests {
             }
         }
 
-        /// Main's handle too, since main drops it while unwinding from a failure.
+        /// Any handle may be moved into a thread, or dropped while its thread
+        /// unwinds from a failure.
         type Handle = LeakOnPanic<AsLockHandle<i32>>;
 
         /// A thread's handle, and what it has seen, to check its reads.
@@ -244,8 +249,8 @@ mod loom_tests {
                 self.floor = value;
             }
 
-            fn run(&mut self, ops: &[Op]) {
-                for &op in ops {
+            fn run(mut self, ops: &[Op]) -> Thread {
+                for (i, &op) in ops.iter().enumerate() {
                     match op {
                         Op::Read => {
                             let value = *self.handle.read();
@@ -259,8 +264,13 @@ mod loom_tests {
                             self.check(value);
                         }
                         Op::Reclone => self.handle = self.handle.clone(),
+                        Op::MoveHandle => {
+                            let rest = ops[i + 1..].to_vec();
+                            return thread::spawn(move || self.run(&rest)).join().unwrap();
+                        }
                     }
                 }
+                self
             }
         }
 
@@ -282,15 +292,13 @@ mod loom_tests {
             let mut joins = vec![];
             for (ops, handle) in program.spawned.iter().cloned().zip(spawned_handles) {
                 joins.push(thread::spawn(move || {
-                    let mut thread = Thread { handle, floor, max };
-                    thread.run(&ops);
+                    Thread { handle, floor, max }.run(&ops);
                 }));
             }
 
             drop(held);
             drop(extra_handles);
-            let mut main = Thread { handle, floor, max };
-            main.run(&program.main);
+            let main = Thread { handle, floor, max }.run(&program.main);
             for join in joins {
                 join.join().unwrap();
             }
@@ -319,7 +327,7 @@ mod loom_tests {
         /// The programs an exhaustive run covers, and the bound it runs them
         /// at.
         struct Scope {
-            /// At most loom's limit of 5.
+            /// Counting the threads `MoveHandle` starts. At most loom's limit of 5.
             max_threads: usize,
             /// Between all threads.
             max_ops: usize,
@@ -334,6 +342,14 @@ mod loom_tests {
             max_ops: 3,
             ops: &[Op::Read, Op::Write, Op::Reclone],
             preemption_bound: 1,
+        };
+
+        /// A margin over `FAST`.
+        const FULL: Scope = Scope {
+            max_threads: 3,
+            max_ops: 5,
+            ops: &[Op::Read, Op::Write, Op::Reclone, Op::MoveHandle],
+            preemption_bound: 2,
         };
 
         /// Every sequence of `ops` of at most `max_len` ops.
@@ -413,6 +429,12 @@ mod loom_tests {
         #[test]
         fn exhaustive_fast() {
             exhaustive(&FAST);
+        }
+
+        #[test]
+        #[ignore = "takes several minutes"]
+        fn exhaustive_full() {
+            exhaustive(&FULL);
         }
     }
 }
