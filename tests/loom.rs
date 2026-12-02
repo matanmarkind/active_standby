@@ -297,6 +297,7 @@ mod loom_tests {
     // between taking a guard and dropping it.
     mod unsync_generated {
         use super::{AddOne, LeakOnPanic};
+        use active_standby::loom_coverage;
         use active_standby::unsync::AsLockHandle;
         use loom::thread;
 
@@ -497,13 +498,22 @@ mod loom_tests {
             programs
         }
 
+        /// Runs every program in `scope`, and fails if together they miss a
+        /// path `loom_coverage` counts.
         fn exhaustive(scope: &Scope) {
             let programs = programs(scope);
             let start = std::time::Instant::now();
+            loom_coverage::reset();
             for program in &programs {
                 check(program, scope.preemption_bound);
             }
+            let counts = loom_coverage::take();
             eprintln!("{} programs in {:?}", programs.len(), start.elapsed());
+            for (event, count) in &counts {
+                eprintln!("{count:>12}  {event:?}");
+            }
+            let missed: Vec<_> = counts.iter().filter(|(_, count)| *count == 0).collect();
+            assert!(missed.is_empty(), "no program took these paths: {missed:?}");
         }
 
         #[test]
