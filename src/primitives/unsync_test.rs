@@ -414,3 +414,23 @@ fn write_ignores_new_reader_after_waited_on_reader_is_dropped() {
         "write hung"
     );
 }
+
+#[test]
+fn read_while_write_guard_dropped_by_value() {
+    let writer = AsLockHandle::new(0);
+    let reader = writer.clone();
+    let done = &std::sync::atomic::AtomicBool::new(false);
+    thread::scope(|s| {
+        s.spawn(move || {
+            for _ in 0..20 {
+                // By value, so the guard's fields stay live until `drop`
+                // returns, after its swap has let readers onto the table.
+                drop(writer.write());
+            }
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            assert_eq!(*reader.read(), 0);
+        }
+    });
+}

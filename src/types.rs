@@ -240,7 +240,10 @@ pub(crate) struct TrackedRef<'a, T> {
 /// Exclusive access to a `TrackedCell`'s data, from `TrackedCell::write` to
 /// `end`.
 pub(crate) struct TrackedMut<'a, T> {
-    data: &'a mut T,
+    // Not a `&'a mut T`, for the reason on `TrackedRef::data`: readers may use
+    // the data as soon as the write guard's drop swaps the tables.
+    data: std::ptr::NonNull<T>,
+    _data: std::marker::PhantomData<&'a mut T>,
     #[cfg(loom)]
     access: Option<loom::cell::MutPtr<()>>,
 }
@@ -278,8 +281,8 @@ impl<T> TrackedCell<T> {
     #[track_caller]
     pub(crate) unsafe fn write(&self) -> TrackedMut<'_, T> {
         TrackedMut {
-            // SAFETY: The caller guarantees this is the only access.
-            data: unsafe { &mut *self.data.get() },
+            data: std::ptr::NonNull::from(&self.data).cast(),
+            _data: std::marker::PhantomData,
             #[cfg(loom)]
             access: Some(self.access.get_mut()),
         }
@@ -327,13 +330,16 @@ impl<T> std::ops::Deref for TrackedRef<'_, T> {
 impl<T> std::ops::Deref for TrackedMut<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
-        self.data
+        // SAFETY: The data outlives `'a`, and `write`'s caller guarantees no
+        // other access until `end`, after which the guards no longer deref this.
+        unsafe { self.data.as_ref() }
     }
 }
 
 impl<T> std::ops::DerefMut for TrackedMut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.data
+        // SAFETY: As for `deref`.
+        unsafe { self.data.as_mut() }
     }
 }
 
