@@ -1,6 +1,6 @@
 name: Loom nightly
 
-# The ignored loom tests in tests/loom.rs, too slow to run on every push.
+# `sampled_large` (tests/loom.rs), too slow to run on every push.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -10,15 +10,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  exhaustive-full:
-    name: Exhaustive full
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
-      - run: tests/loom_parallel.sh 4 exhaustive_full
-
   sampled:
     name: Sampled (${{ matrix.shard }})
     runs-on: ubuntu-latest

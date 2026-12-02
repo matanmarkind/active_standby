@@ -79,6 +79,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
       - run: cargo +nightly test --test loom --release
+      - run: tests/loom_parallel.sh 4 exhaustive_full
 
   miri:
     name: Miri

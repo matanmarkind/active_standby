@@ -70,7 +70,8 @@ Threads include the ones `MoveHandle` starts. `exhaustive_fast`
 is the smallest scope that takes every path and kills every mutant, and
 `exhaustive_full` is a margin over it. `sampled_large` looks past both, and
 proptest shrinks a failing program: if it finds a bug, widen the exhaustive
-tiers to cover it. The larger two are `#[ignore]`d and run nightly
+tiers to cover it. The larger two are `#[ignore]`d. CI runs `exhaustive_full`
+split over 4 cores, and `sampled_large` nightly
 (`.github/workflows/loom-nightly.yml`).
 
     RUSTFLAGS="--cfg loom" cargo +nightly test --test loom --release
