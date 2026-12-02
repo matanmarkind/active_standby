@@ -20,6 +20,9 @@ pub enum Event {
     WaitEndedOnLaterGuard,
     /// A wait on a reader ended because the reader was dropped.
     WaitEndedOnReaderDropped,
+    /// A reader was created while the next write had readers to wait on, the
+    /// only time reusing a reader's id could go wrong (see `Readers`).
+    NewReaderWhileWaitPending,
 }
 
 pub const ALL: &[Event] = &[
@@ -28,6 +31,7 @@ pub const ALL: &[Event] = &[
     Event::WaitEndedOnGuardDrop,
     Event::WaitEndedOnLaterGuard,
     Event::WaitEndedOnReaderDropped,
+    Event::NewReaderWhileWaitPending,
 ];
 
 std::thread_local! {
