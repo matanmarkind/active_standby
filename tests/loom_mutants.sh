@@ -47,12 +47,16 @@ failures=()
 
 # mutant <name> <file> <expect> <old> <new>
 #
-# Only the models for the mutated primitive are run: the name's prefix (sync_
-# or unsync_) is also the prefix of their test names.
+# Only the models for the mutated primitive are run, picked by the name's
+# prefix (sync_ or unsync_). For unsync, that is `exhaustive_fast` alone.
 mutant() {
     local name=$1 file=$2 expect=$3 old=$4 new=$5
     local path="$work/crate/$file"
-    local filter="loom_tests::${name%%_*}_"
+    local filter
+    case ${name%%_*} in
+        sync) filter="loom_tests::sync_" ;;
+        unsync) filter="loom_tests::unsync_generated::exhaustive_fast" ;;
+    esac
     printf '%s\0%s\0%s\0' "$file" "$old" "$new" >>"$work/targets"
     cp "$path" "$path.orig"
 
