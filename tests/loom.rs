@@ -155,14 +155,8 @@ mod loom_tests {
         sync_write_waits_for_reader(2);
     }
 
-    // Generated models for unsync: loom explores every interleaving of every
-    // program in a scope. A guard never outlives the op that took it, since a
-    // thread waiting on its own guard deadlocks by design (see
-    // `AsLockHandle::write` and `clone`), so any failure is a bug in the lock.
-    // Loom still explores guards that span other threads' ops, by preempting a
-    // thread between taking a guard and dropping it. The exception is setup's
-    // held guards: only one write follows them, since a second would wait on
-    // them, and main drops them once the other threads start.
+    // Generated models for unsync. See tests/README.md for what a program may
+    // do, and why these ops are enough.
     mod unsync_generated {
         use super::{AddOne, LeakOnPanic};
         use active_standby::loom_coverage;
@@ -189,8 +183,7 @@ mod loom_tests {
         #[derive(Clone, Debug)]
         struct Program {
             /// Read guards main takes, each through its own handle, and holds
-            /// across a write until the other threads start. This leaves them on
-            /// the standby table without spending a preemption.
+            /// across a write until the other threads start.
             held_guards: usize,
             main: Vec<Op>,
             /// Each other thread's ops. Its handle is cloned before setup.
