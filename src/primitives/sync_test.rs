@@ -40,6 +40,14 @@ fn one_write_guard() {
 }
 
 #[test]
+fn reentry_under_write_guard_panics() {
+    let aslock = AsLock::<Vec<i32>>::default();
+    let _wg = aslock.write();
+    assert_eq!(panic_message(|| drop(aslock.write())), REENTRANT);
+    assert_eq!(panic_message(|| drop(format!("{aslock:?}"))), REENTRANT);
+}
+
+#[test]
 fn publish_update() {
     let aslock = Arc::new(AsLock::<Vec<i32>>::default());
     assert_eq!(aslock.read().len(), 0);

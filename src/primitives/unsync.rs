@@ -503,10 +503,12 @@ impl<T> AsLockHandle<T> {
     ///
     /// # Deadlocks
     ///
-    /// If the calling thread holds a write guard, or a read guard taken before
-    /// the last write guard was dropped, since this waits for those to drop.
+    /// If the calling thread holds a read guard taken before the last write
+    /// guard was dropped, since this waits for those to drop.
     ///
     /// # Panics
+    ///
+    /// If the calling thread holds this lock's write guard, through any handle.
     ///
     /// If the lock is poisoned: an earlier update panicked partway through
     /// updating a table, so the two tables may differ. Readers are unaffected:
@@ -572,10 +574,15 @@ where
 }
 
 impl<T> Clone for AsLockHandle<T> {
+    /// # Panics
+    ///
+    /// If the calling thread holds this lock's write guard, through any handle.
+    ///
     /// # Deadlocks
     ///
-    /// Can deadlock in the same cases as [`AsLockHandle::write`], since it
-    /// takes the lock that `write` holds.
+    /// If the calling thread holds a read guard that a [`AsLockHandle::write`]
+    /// in progress on another thread waits for, since this takes the lock that
+    /// `write` holds.
     fn clone(&self) -> AsLockHandle<T> {
         let writer = Arc::clone(&self.writer);
         let reader = writer.lock().new_reader();

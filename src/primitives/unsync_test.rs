@@ -53,16 +53,14 @@ fn reader_not_reentrant() {
 }
 
 #[test]
-fn writer_not_reentrant() {
-    let table = AsLockHandle::<Vec<i32>>::from_identical(vec![], vec![]);
+fn reentry_under_write_guard_panics() {
+    let table = AsLockHandle::<Vec<i32>>::default();
+    let other = table.clone();
     let _wg = table.write();
-
-    // If we uncomment this line the test fails due to Mutex not being
-    // re-entrant. While it is well defined that the program will not
-    // proceed it is not defined how exactly the failure will occur, so we
-    // cannot expect a panic as this may deadlock and hang.
-    //
-    // let wg2 = table.write();
+    assert_eq!(panic_message(|| drop(table.write())), REENTRANT);
+    assert_eq!(panic_message(|| drop(other.write())), REENTRANT);
+    assert_eq!(panic_message(|| drop(other.clone())), REENTRANT);
+    assert_eq!(panic_message(|| drop(format!("{other:?}"))), REENTRANT);
 }
 
 #[test]
