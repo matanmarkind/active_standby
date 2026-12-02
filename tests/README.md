@@ -20,6 +20,8 @@ Each thread owns one handle and does a list of:
 - `Write`: take a write guard, add one, drop it.
 - `Reclone`: replace the handle with a clone of it.
 - `MoveHandle`: run the rest of the thread's ops on a new thread.
+- `ReadAcrossSwap`: take a guard while holding a write guard, add one, drop
+  the write guard, then the guard.
 
 The set of ops and their semantics were selected based on the traits in
 `send_sync.rs`. So if those change (e.g. guards become `Send`) we would need to
@@ -43,33 +45,30 @@ with each side on any thread the API lets it run on:
 | The writer's state | `write`, a write guard's drop, `clone` | `Write` against `Write` or `Reclone` |
 | The tables | read guards; the write guard | `Read` and `Write`, through `TrackedCell` |
 
+Most bugs need a write to wait on a guard on the standby table. A `Read`
+leaves its guard there only if a swap lands inside it, and then it takes
+another write to wait on it. `ReadAcrossSwap` swaps with its guard held, so
+the next write waits on it.
+
 The rest of the API adds no new race: a write guard's other uses run under the
 writer lock, `Debug` does what `clone` and `Read` do, and a panicking update
 poisons the lock before any swap (the unit tests cover it).
 
 The generator is narrower than real code where that loses nothing. Handles are
-cloned on main before setup, since later clones are `Reclone`s. Programs with
-nothing to race, no write once the threads start or only one thread doing
-anything, are left out.
+cloned on main before the threads start, since later clones are `Reclone`s.
+Programs with nothing to race, no write or only one thread doing anything, are
+left out.
 
 This is an argument, not a proof. Two checks back it: the exhaustive tiers fail
 unless every path `loom_coverage` counts is taken, and the mutants
 (`tests/loom_mutants.py`) show that every ordering in `unsync` is needed by some
 program in `exhaustive_fast`.
 
-## Setup
-
-Before starting the other threads, main may take one or two guards and then
-write, leaving them on the standby table, and it drops them first once the
-threads run. Most bugs need a guard on the standby table, which otherwise costs
-one of loom's few preemptions. Two guards give the next write two readers to
-wait on without a thread for each.
-
 ## Tiers
 
 | | preemptions | threads | ops | which ops |
 |---|---|---|---|---|
-| `exhaustive_fast` | 1 | 2 | 3 in all | `Read`, `Write`, `Reclone` |
+| `exhaustive_fast` | 1 | 2 | 3 in all | `Read`, `Reclone`, `ReadAcrossSwap` |
 | `exhaustive_full` | 2 | 3 | 5 in all | all |
 | `sampled_large` | 3 | 4 | 8 in all | all |
 

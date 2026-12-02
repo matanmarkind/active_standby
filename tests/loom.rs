@@ -177,15 +177,22 @@ mod unsync_generated {
         /// Moves the handle to a new thread, which does the rest of this
         /// thread's ops. Joins that thread.
         MoveHandle,
+        /// Takes a guard while holding a write guard, adds one, and drops the
+        /// write guard, whose swap leaves the guard on the standby table. Then
+        /// reads the guard's value and drops it.
+        ReadAcrossSwap,
+    }
+
+    impl Op {
+        fn writes(self) -> bool {
+            matches!(self, Op::Write | Op::ReadAcrossSwap)
+        }
     }
 
     #[derive(Clone, Debug)]
     struct Program {
-        /// Read guards main takes, each through its own handle, and holds
-        /// across a write until the other threads start.
-        held_guards: usize,
         main: Vec<Op>,
-        /// Each other thread's ops. Its handle is cloned before setup.
+        /// Each other thread's ops. Its handle is cloned on main.
         spawned: Vec<Vec<Op>>,
     }
 
@@ -203,18 +210,14 @@ mod unsync_generated {
         }
 
         fn total_updates(&self) -> i32 {
-            let setup = usize::from(self.held_guards > 0);
-            let concurrent = self.concurrent_ops().filter(|&op| op == Op::Write).count();
-            i32::try_from(setup + concurrent).unwrap()
+            i32::try_from(self.concurrent_ops().filter(|op| op.writes()).count()).unwrap()
         }
 
-        /// Whether there is anything to race: a write once the threads
-        /// start, and some other thread doing something at the same time.
-        /// Main dropping its held guards counts as doing something.
+        /// Whether there is anything to race: a write, and some other thread
+        /// doing something at the same time.
         fn is_interesting(&self) -> bool {
-            let main_active = !self.main.is_empty() || self.held_guards > 0;
-            let threads = usize::from(main_active) + self.spawned.len();
-            self.concurrent_ops().any(|op| op == Op::Write) && threads >= 2
+            let threads = usize::from(!self.main.is_empty()) + self.spawned.len();
+            self.concurrent_ops().any(Op::writes) && threads >= 2
         }
     }
 
@@ -233,6 +236,14 @@ mod unsync_generated {
     }
 
     impl Thread {
+        fn new(handle: Handle, max: i32) -> Thread {
+            Thread {
+                handle,
+                floor: 0,
+                max,
+            }
+        }
+
         fn check(&mut self, value: i32) {
             assert!(
                 (self.floor..=self.max).contains(&value),
@@ -258,6 +269,17 @@ mod unsync_generated {
                         self.check(value);
                     }
                     Op::Reclone => self.handle = self.handle.clone(),
+                    Op::ReadAcrossSwap => {
+                        let mut wg = self.handle.write();
+                        let guard = self.handle.read();
+                        wg.update_tables(AddOne {});
+                        let written = *wg;
+                        drop(wg);
+                        let value = *guard;
+                        drop(guard);
+                        self.check(value);
+                        self.check(written);
+                    }
                     Op::MoveHandle => {
                         let rest = ops[i + 1..].to_vec();
                         return thread::spawn(move || self.run(&rest)).join().unwrap();
@@ -272,27 +294,15 @@ mod unsync_generated {
         let max = program.total_updates();
         let handle = Handle::new(AsLockHandle::from_identical(0, 0));
         let spawned_handles: Vec<_> = program.spawned.iter().map(|_| handle.clone()).collect();
-        let extra_handles: Vec<_> = (1..program.held_guards).map(|_| handle.clone()).collect();
-        let held: Vec<_> = std::iter::once(&handle)
-            .chain(&extra_handles)
-            .take(program.held_guards)
-            .map(|holder| holder.read())
-            .collect();
-        if !held.is_empty() {
-            handle.write().update_tables(AddOne {});
-        }
-        let floor = i32::from(!held.is_empty());
 
         let mut joins = vec![];
         for (ops, handle) in program.spawned.iter().cloned().zip(spawned_handles) {
             joins.push(thread::spawn(move || {
-                Thread { handle, floor, max }.run(&ops);
+                Thread::new(handle, max).run(&ops);
             }));
         }
 
-        drop(held);
-        drop(extra_handles);
-        let main = Thread { handle, floor, max }.run(&program.main);
+        let main = Thread::new(handle, max).run(&program.main);
         for join in joins {
             join.join().unwrap();
         }
@@ -337,7 +347,7 @@ mod unsync_generated {
     const FAST: Scope = Scope {
         max_threads: 2,
         max_ops: 3,
-        ops: &[Op::Read, Op::Write, Op::Reclone],
+        ops: &[Op::Read, Op::Reclone, Op::ReadAcrossSwap],
         preemption_bound: 1,
     };
 
@@ -345,7 +355,13 @@ mod unsync_generated {
     const FULL: Scope = Scope {
         max_threads: 3,
         max_ops: 5,
-        ops: &[Op::Read, Op::Write, Op::Reclone, Op::MoveHandle],
+        ops: &[
+            Op::Read,
+            Op::Write,
+            Op::Reclone,
+            Op::MoveHandle,
+            Op::ReadAcrossSwap,
+        ],
         preemption_bound: 2,
     };
 
@@ -384,21 +400,18 @@ mod unsync_generated {
         }
 
         let mut programs = vec![];
-        for held_guards in 0..=2 {
-            for main in &seqs {
-                for spawned in &spawned_sets {
-                    let len = main.len() + spawned.iter().map(Vec::len).sum::<usize>();
-                    if len > scope.max_ops {
-                        continue;
-                    }
-                    let program = Program {
-                        held_guards,
-                        main: main.clone(),
-                        spawned: spawned.clone(),
-                    };
-                    if program.is_interesting() && program.num_threads() <= scope.max_threads {
-                        programs.push(program);
-                    }
+        for main in &seqs {
+            for spawned in &spawned_sets {
+                let len = main.len() + spawned.iter().map(Vec::len).sum::<usize>();
+                if len > scope.max_ops {
+                    continue;
+                }
+                let program = Program {
+                    main: main.clone(),
+                    spawned: spawned.clone(),
+                };
+                if program.is_interesting() && program.num_threads() <= scope.max_threads {
+                    programs.push(program);
                 }
             }
         }
@@ -472,7 +485,8 @@ mod unsync_generated {
     fn op() -> impl Strategy<Value = Op> {
         prop_oneof![
             4 => Just(Op::Read),
-            4 => Just(Op::Write),
+            2 => Just(Op::Write),
+            2 => Just(Op::ReadAcrossSwap),
             1 => Just(Op::Reclone),
             1 => Just(Op::MoveHandle),
         ]
@@ -502,14 +516,8 @@ mod unsync_generated {
         let main = prop::collection::vec(op(), 0..=LARGE_MAX_OPS_PER_THREAD);
         let thread = prop::collection::vec(op(), 1..=LARGE_MAX_OPS_PER_THREAD);
         let spawned = prop::collection::vec(thread, 1..LARGE_MAX_THREADS);
-        (0..=2usize, main, spawned)
-            .prop_map(|(held_guards, main, spawned)| {
-                fit_thread_limit(Program {
-                    held_guards,
-                    main,
-                    spawned,
-                })
-            })
+        (main, spawned)
+            .prop_map(|(main, spawned)| fit_thread_limit(Program { main, spawned }))
             .prop_filter("too many ops", |program| {
                 program.concurrent_ops().count() <= LARGE_MAX_OPS
             })

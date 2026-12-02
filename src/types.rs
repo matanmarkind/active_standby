@@ -292,6 +292,11 @@ impl<T> TrackedCell<T> {
 // Loom also records an access when a read or write ends, so `end` must come
 // before the data is handed to the other side (the reader counter is released,
 // or the tables are swapped), not when the guard's fields are dropped after.
+//
+// Loom stamps that record with the thread's clock, which only atomic ops and
+// fences advance, not e.g. a mutex unlock. So `end` first advances it with an
+// atomic load, or an access that ends right after an unlock would count as
+// happening before it.
 #[cfg_attr(
     not(loom),
     expect(clippy::unused_self, reason = "only used under loom")
@@ -300,6 +305,7 @@ impl<T> TrackedRef<'_, T> {
     pub(crate) fn end(&mut self) {
         #[cfg(loom)]
         {
+            AtomicUsize::new(0).load(Ordering::Relaxed);
             self.access = None;
         }
     }
@@ -313,6 +319,7 @@ impl<T> TrackedMut<'_, T> {
     pub(crate) fn end(&mut self) {
         #[cfg(loom)]
         {
+            AtomicUsize::new(0).load(Ordering::Relaxed);
             self.access = None;
         }
     }
