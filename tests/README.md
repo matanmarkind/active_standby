@@ -1,11 +1,16 @@
-# Generated loom models
+This directory contains the primary correctness tests for active_standby. It
+is built on 2 pillars:
+- Tooling: Loom & Miri
+- Simulations: Instead of trying to hand craft every potential scenario we
+  use code to explore a huge set of potential scenarios.
 
-The `unsync` loom models (`mod unsync_generated` in `tests/loom.rs`) generate
-programs from a small set of ops, and loom explores every interleaving of each.
-Loom only finds races in the programs it is given, so this explains how they
-are chosen. "Main" is the thread running the model: it starts the other threads
-and joins them at the end. The "Loom" section of the root README covers loom
-itself.
+# Loom
+
+Loom is a tool which takes a program and tests every potential interleaving of
+operations (pre-emptions). It runs deterministically on the program it is given.
+Since the search space for loom to checks expands in a combinatorial manner
+with the complexity of the program and the number of pre-emptions, the approach
+is to generate many different programs which loom can check.
 
 ## Ops
 
@@ -16,7 +21,9 @@ Each thread owns one handle and does a list of:
 - `Reclone`: replace the handle with a clone of it.
 - `MoveHandle`: run the rest of the thread's ops on a new thread.
 
-Guards aren't `Send`, so no op sends one.
+The set of ops and their semantics were selected based on the traits in
+`send_sync.rs`. So if those change (e.g. guards become `Send`) we would need to
+update how the tests work.
 
 A program may use the lock in any way safe Rust allows, except waiting on a
 guard only the waiting thread could drop, which deadlocks by design (see
