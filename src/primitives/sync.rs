@@ -15,6 +15,11 @@ const POISONED: &str =
 
 /// The writer's state, behind the lock that keeps writes single threaded.
 struct Writer<T> {
+    /// The table write guards update; `AsLock::active_table` points readers at
+    /// the other one. Freed, with the active table, when the `AsLock` is
+    /// dropped.
+    standby: *mut Table<T>,
+
     /// When `update_tables` is called, the standby table is updated
     /// immediately. We then store the update here, to be replayed on the
     /// other table.
@@ -31,6 +36,11 @@ struct Writer<T> {
     /// tables whole, so it doesn't poison the lock.
     poisoned: bool,
 }
+
+// SAFETY: The raw `standby` pointer is the only reason `Writer` isn't
+// automatically `Send`. It owns that table like the `Box<Table<T>>` it came
+// from, so it is `Send` under the same condition.
+unsafe impl<T> Send for Writer<T> where Table<T>: Send {}
 
 /// Number of reader shards used when `available_parallelism` can't tell how
 /// many cores there are.
@@ -118,18 +128,13 @@ impl<T> Table<T> {
 /// core (see `with_shards` to choose); threads that share a shard still work
 /// correctly, they just contend with each other.
 pub struct AsLock<T> {
-    // The underlying tables. These tables will be utilized directly both for
-    // writing and reading. Each table's reader counters guarantee that this is
-    // safe; in practice blocking writes when there are pre-existing read
-    // guards. The use of AtomicPtr allows this struct to be `Sync`, so that
-    // when a `AsLockWriteGuard` is dropped, the tables can be swapped without
-    // ever blocking reads.
+    // The table readers use. Only write guards store it, swapping in the
+    // standby table when dropped, so reads never block on the writer.
     //
-    // `active_table` is loaded by every read, so it gets a cache line to itself.
-    // Otherwise the writer's updates to the fields next to it (e.g. locking
-    // `writer` on every write) would invalidate the line under readers.
+    // Loaded by every read, so it gets a cache line to itself. Otherwise the
+    // writer's updates to the fields next to it (e.g. locking `writer` on
+    // every write) would invalidate the line under readers.
     active_table: CachePadded<AtomicPtr<Table<T>>>,
-    standby_table: AtomicPtr<Table<T>>,
 
     /// Holds the log of operations to be performed on the second table. This
     /// gets played on the standby table when creating an `AsLockWriteGuard`,
@@ -149,9 +154,10 @@ pub struct AsLock<T> {
     waiting_on: std::sync::atomic::AtomicUsize,
 
     // Make `Send`/`Sync` only when `RwLock<T>` would be: `Send` needs
-    // `T: Send`, `Sync` needs `T: Send + Sync`. Without this, the `AtomicPtr`
-    // fields, which are `Send + Sync` for any `T`, make `AsLock` `Send + Sync`
-    // unconditionally. This also tells the drop checker that `AsLock` owns `T`.
+    // `T: Send`, `Sync` needs `T: Send + Sync`. Without this, `AsLock` would be
+    // `Sync` whenever `T: Send`: the `AtomicPtr` field is `Sync` for any `T`,
+    // and the mutex only needs `T: Send`. This also tells the drop checker
+    // that `AsLock` owns `T`.
     _send_sync_like_rwlock: PhantomData<std::sync::RwLock<T>>,
 }
 
@@ -173,9 +179,8 @@ pub struct AsLockReadGuard<'r, T> {
 
 /// Guard used for updating the tables.
 pub struct AsLockWriteGuard<'w, T> {
-    // Pointers to the tables. Used to swap them on drop.
+    // Swapped with `Writer::standby` on drop.
     active_table: &'w AtomicPtr<Table<T>>,
-    standby_table: &'w AtomicPtr<Table<T>>,
 
     // The standby table's data. `write` waited for all readers to leave the
     // standby table, and no new reader can start using it until the swap in
@@ -239,8 +244,8 @@ impl<T> AsLock<T> {
             active_table: CachePadded(AtomicPtr::new(Box::into_raw(Box::new(Table::new(
                 t1, num_shards,
             ))))),
-            standby_table: AtomicPtr::new(Box::into_raw(Box::new(Table::new(t2, num_shards)))),
             writer: Mutex::new(Writer {
+                standby: Box::into_raw(Box::new(Table::new(t2, num_shards))),
                 ops_to_replay: Vec::new(),
                 poisoned: false,
             }),
@@ -428,16 +433,8 @@ impl<T> AsLock<T> {
             return None;
         }
 
-        // SAFETY: The safety issue here is standby_table being an invalid ptr.
-        // This should never happen since standby/active table are created on
-        // creation and only dropped when `AsLock` is dropped. In between they
-        // are swapped, but that shouldn't affect their valididty as pointers.
-        //
-        // Relaxed: only writers store `standby_table`, and they do so while
-        // holding `writer`, whose lock we now hold, so the lock already orders
-        // this load, and the last writer's updates to the table, after the
-        // last swap.
-        let standby = unsafe { &*self.standby_table.load(Ordering::Relaxed) };
+        // SAFETY: The tables live until the `AsLock` is dropped.
+        let standby = unsafe { &*writer.standby };
         #[cfg(debug_assertions)]
         assert!(
             !holds_read_guard(|_, table| table == std::ptr::from_ref(standby) as usize),
@@ -495,7 +492,6 @@ impl<T> AsLock<T> {
         Some(AsLockWriteGuard {
             data,
             active_table: &self.active_table.0,
-            standby_table: &self.standby_table,
             writer,
         })
     }
@@ -506,13 +502,13 @@ impl<T> Drop for AsLock<T> {
         // Relaxed: `&mut self` means no other thread can be using the lock,
         // and whatever handed us `self` already synchronized with the last
         // thread that did.
-        //
-        // SAFETY: Tables are created on class creation, and while swapped, they
-        // are never changed to an invalid state during the life of `AsLock`.
-        unsafe {
-            let _active_table = Box::from_raw(self.active_table.0.load(Ordering::Relaxed));
-            let _standby_table = Box::from_raw(self.standby_table.load(Ordering::Relaxed));
-        }
+        let active = self.active_table.0.load(Ordering::Relaxed);
+        let standby = self.writer.get_mut().standby;
+        // SAFETY: Both came from `Box::into_raw` in `from_identical_with_shards`
+        // and are only ever swapped, so they are valid and distinct, and with
+        // `&mut self` nothing else references them. Both are boxed before
+        // either is dropped, so a panicking `T::drop` still frees the other.
+        let _tables = unsafe { (Box::from_raw(active), Box::from_raw(standby)) };
     }
 }
 
@@ -684,38 +680,17 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
             return;
         }
 
-        // Relaxed: only writers store either pointer, and we hold `writer`, so
-        // these loads only need to see earlier writers' stores, which the lock
-        // already orders before us.
-        let active_table = self.active_table.load(Ordering::Relaxed);
-        let standby_table = self.standby_table.load(Ordering::Relaxed);
-        assert_ne!(active_table, standby_table);
+        // Relaxed: only write guards store `active_table`, under `writer`,
+        // which orders earlier guards' stores before this load.
+        let active = self.active_table.load(Ordering::Relaxed);
 
-        // Swap the active and standby tables. These should never fail because
-        // there can only ever be 1 writer which spawns only 1 AsLockWriteGuard,
-        // so the failure orderings are Relaxed.
-        //
-        // The `active_table` swap is the writer's store in the handshake
+        // Swap the tables. This store is the writer's in the handshake
         // described in `read`; the fence in the next `write` orders it before
         // that write's counter loads. It is Release so that a reader whose
         // Acquire reload sees the new pointer also sees our writes to `data`.
-        let res = self.active_table.compare_exchange(
-            active_table,
-            standby_table,
-            Ordering::Release,
-            Ordering::Relaxed,
-        );
-        assert_eq!(res, Ok(active_table));
-
-        // Relaxed: `standby_table` is only read by writers, under the lock,
-        // whose release when this guard is dropped publishes this store.
-        let res = self.standby_table.compare_exchange(
-            standby_table,
-            active_table,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        );
-        assert_eq!(res, Ok(standby_table));
+        self.active_table
+            .store(self.writer.standby, Ordering::Release);
+        self.writer.standby = active;
 
         // Only after swapping the tables should we drop the Mutex to
         // `writer`, allowing a new AsLockWriteGuard.

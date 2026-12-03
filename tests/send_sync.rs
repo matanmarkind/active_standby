@@ -5,8 +5,8 @@
 //! - `unsync::AsLockHandle<T>` behaves like `Arc<RwLock<T>>`, minus `Sync`:
 //!   `Send` if `T: Send + Sync`, never `Sync`.
 //!
-//! The tables are held behind `AtomicPtr`, which is `Send + Sync` for any `T`,
-//! so without explicit markers these bounds silently disappear.
+//! The tables are held behind raw pointers, whose `Send`/`Sync` the types set
+//! by hand, so without explicit markers these bounds silently disappear.
 
 use active_standby::{sync, unsync};
 use static_assertions::{assert_impl_all, assert_not_impl_any};
