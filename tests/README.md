@@ -174,6 +174,16 @@ to. `tests/stress.rs` makes such overlaps common by looping threads over the
 ops above on one lock. CI runs it under Miri, over many seeds, each of which
 must take every path `coverage` counts, and under the sanitizers.
 
+## Mutations
+
+`tests/miri_mutants.rs` checks the stress tests as `tests/loom_mutants.rs`
+checks the models. Wherever the code holds a table through a raw pointer or an
+`UnsafeCell`, it's because the plain type (a reference, a `Box`, the value
+itself) would promise Rust something that sharing the table breaks. Each mutant
+puts one plain type back, and the stress tests must then fail with Miri's
+Undefined Behavior error. Every such field in `src/` must have a mutant. Run via
+`cargo test --test miri_mutants`.
+
 # Updating Primitives
 
 - A new branch in the protocol gets a `coverage` event.

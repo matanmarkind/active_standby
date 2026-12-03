@@ -30,6 +30,13 @@ name = "loom_mutants"
 harness = false
 test = false
 
+# Reruns the stress tests under Miri once per mutant, so only on request:
+# `cargo test --test miri_mutants`.
+[[test]]
+name = "miri_mutants"
+harness = false
+test = false
+
 [[bench]]
 name = "bench"
 harness = false
