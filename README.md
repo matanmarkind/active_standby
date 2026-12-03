@@ -42,15 +42,15 @@ Read:
 
 | N readers | unsync   | sync      | `left-right` | `parking_lot::RwLock` |
 |-----------|----------|-----------|--------------|-----------------------|
-| 2         | 31–45 ns | 40–58 ns  | 37–50 ns     | 735–815 ns            |
-| 14        | 54–88 ns | 74–100 ns | 71–105 ns    | 2–3.2 µs              |
+| 2         | 43 ns    | 55–63 ns  | 51–53 ns     | 804–832 ns            |
+| 14        | 69–89 ns | 92–99 ns  | 85–93 ns     | 2.6–2.9 µs            |
 
 Write:
 
 | N readers | unsync     | sync        | `left-right` | `parking_lot::RwLock` |
 |-----------|------------|-------------|--------------|-----------------------|
-| 2         | 149–184 ns | 134–159 ns  | 155–379 ns   | 2.4–2.6 µs            |
-| 14        | 0.8–2.3 µs | 0.54–5.1 µs | 1–2 µs       | 24–120 µs             |
+| 2         | 167–179 ns | 142–168 ns  | 184–196 ns   | 2.4–3.1 µs            |
+| 14        | 1.2–11 µs  | 1.2–8.5 µs  | 1.3–4 µs     | 23–35 µs              |
 
 Reads never wait on the writer, so they stay within about 100 ns, while a
 plain `RwLock`'s readers wait out the writer's holds and its writer waits out
