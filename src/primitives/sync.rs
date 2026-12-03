@@ -209,18 +209,6 @@ fn normalize_num_shards(num_shards: usize) -> usize {
     num_shards.clamp(1, MAX_NUM_SHARDS).next_power_of_two()
 }
 
-/// Undo the increment that took `counter` past `MAX_READERS_PER_SHARD`, then
-/// panic. Undoing it first leaves the lock usable if the panic is caught.
-/// Kept out of line so that `read`'s fast path is only a compare and branch.
-#[cold]
-#[inline(never)]
-fn reader_count_overflow(counter: &AtomicUsize) -> ! {
-    // Relaxed, as for the back-out in `read`: this reader never touched the
-    // data.
-    counter.fetch_sub(1, Ordering::Relaxed);
-    panic!("AsLock reader count overflow");
-}
-
 impl<T> AsLock<T> {
     /// Create an `AsLock`. t1 & t2 must be identical; this is left to the
     /// caller to enforce.
@@ -345,11 +333,9 @@ impl<T> AsLock<T> {
             // The fence orders the increment, so it can be Relaxed. The reload
             // is Acquire, pairing with the writer's Release swap so that we
             // see the updates it published to this table.
-            if counter.fetch_add(1, Ordering::Relaxed) > MAX_READERS_PER_SHARD {
-                reader_count_overflow(counter);
-            }
+            let overflow = counter.fetch_add(1, Ordering::Relaxed) > MAX_READERS_PER_SHARD;
             fence(Ordering::SeqCst);
-            if self.active_table.0.load(Ordering::Acquire) == table_ptr {
+            if !overflow && self.active_table.0.load(Ordering::Acquire) == table_ptr {
                 #[cfg(debug_assertions)]
                 track_read_guard(std::ptr::from_ref(counter) as usize, table_ptr as usize);
                 return AsLockReadGuard {
@@ -373,6 +359,9 @@ impl<T> AsLock<T> {
             // counter: a writer whose load sees our decrement still
             // synchronizes with theirs.
             counter.fetch_sub(1, Ordering::Relaxed);
+            // After the decrement, so that the lock stays usable if the panic
+            // is caught.
+            assert!(!overflow, "AsLock reader count overflow");
             #[cfg(loom)]
             loom_coverage::hit(loom_coverage::Event::ReadRetried);
             spin_loop();
