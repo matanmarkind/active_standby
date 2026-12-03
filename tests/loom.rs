@@ -479,21 +479,21 @@ mod sync {
     /// The smallest scope that takes every path and kills every sync mutant
     /// (`tests/loom_mutants.rs`).
     const FAST: Scope = Scope {
-        primitives: &[Primitive::Sync(2)],
+        primitives: &[Primitive::Sync(1), Primitive::Sync(2)],
         max_threads: 2,
         max_ops: 3,
         ops: &[Op::Read, Op::ReadAcrossSwap],
-        preemption_bound: 1,
+        preemption_bound: 2,
     };
 
     /// One step past `FAST` in each dimension. This also adds shard contention
     /// when there are more threads than shards.
     const FULL: Scope = Scope {
-        primitives: &[Primitive::Sync(2), Primitive::Sync(4)],
+        primitives: &[Primitive::Sync(1), Primitive::Sync(2), Primitive::Sync(4)],
         max_threads: 3,
         max_ops: 4,
         ops: &[Op::Read, Op::Write, Op::ReadAcrossSwap],
-        preemption_bound: 2,
+        preemption_bound: 3,
     };
 
     const LARGE_PRIMITIVES: &[Primitive] = &[Primitive::Sync(1), Primitive::Sync(2)];
