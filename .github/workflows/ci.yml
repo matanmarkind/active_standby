@@ -5,10 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # Weekly run so a nightly-toolchain change that breaks Miri or the sanitizers
-  # shows up even when nobody is pushing.
-  schedule:
-    - cron: "0 6 * * 1"
+  # Run daily by nightly.yml.
+  workflow_call:
 
 # A new push to the same branch/PR cancels the run already in progress.
 concurrency:
@@ -138,7 +136,7 @@ jobs:
   audit:
     name: Security audit
     # New RustSec advisories appear without any change to this repo, so this
-    # runs on the weekly schedule (and on demand), not on every push.
+    # runs on nightly.yml's schedule (and on demand), not on every push.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
