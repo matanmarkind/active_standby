@@ -47,12 +47,13 @@ We apply explicit code changes to the repo in order to test loom. Why?
   a fairly "complete" scope for mutations.
 
 1. Validating RMWs: readers on a shard share its count, so its updates must
-  be RMWs. These mutants replace each one with a load and a store. A lost
-  decrement leaves the count above 0, so a later write waits forever, a
-  livelock. A lost increment, or a store that ends the Release sequence of
-  other readers' decrements, lets a write mutate a table under a guard, a
-  race. In every scope tried, loom reached the livelock first, so that is the
-  failure these mutants must cause.
+  be RMWs, and the primitives use RMWs nowhere else. A mutant replaces each
+  RMW with a load and a store, and `EXEMPT` (tests/loom_mutants.rs) lists
+  those no mutant checks, and why. A lost decrement leaves the count above 0,
+  so a later write waits forever, a livelock. A lost increment, or a store
+  that ends the Release sequence of other readers' decrements, lets a write
+  mutate a table under a guard, a race. In every scope tried, loom reached the
+  livelock first, so that is the failure these mutants must cause.
 
 1. Determining scopes: Which set of programs is sufficient? Our answer to that
   is taken from the above point. Our minimal scope is the smallest one whose

@@ -47,8 +47,16 @@ struct Mutant {
     kill: Kill,
 }
 
+/// An atomic RMW in src/ that no mutant checks (see `EXEMPT`).
+struct Exempt {
+    file: &'static str,
+    /// Code containing the op, which must match once in `file`.
+    code: &'static str,
+}
+
 const SYNC: &str = "src/primitives/sync.rs";
 const UNSYNC: &str = "src/primitives/unsync.rs";
+const TYPES: &str = "src/types.rs";
 
 /// Loom's messages when `TrackedCell` catches a read and a write (or two
 /// writes) of the same table: either they aren't ordered by happens-before
@@ -202,6 +210,28 @@ const MUTANTS: &[Mutant] = &[
 
 const ORDERINGS: [&str; 5] = ["SeqCst", "AcqRel", "Acquire", "Release", "Relaxed"];
 
+const EXEMPT: &[Exempt] = &[
+    // The thread index allocators: the real one, which loom builds leave out,
+    // and loom's, which hands indices out in order. An index only picks a
+    // shard, and any shard is correct, so a lost update costs contention,
+    // never correctness.
+    Exempt {
+        file: TYPES,
+        code: ".compare_exchange(best_count, new_count, Ordering::Relaxed, Ordering::Relaxed)",
+    },
+    Exempt {
+        file: TYPES,
+        code: "threads_per_index[index].fetch_sub(1, Ordering::Relaxed)",
+    },
+    Exempt {
+        file: TYPES,
+        code: "NEXT_THREAD_INDEX.fetch_add(1, Ordering::Relaxed)",
+    },
+];
+
+/// The calls that make an atomic read-modify-write.
+const RMWS: [&str; 3] = [".fetch_", ".compare_exchange", ".swap("];
+
 /// Each non-Relaxed ordering, with what mutants must weaken it to.
 const STEPS: [(&str, &[&str]); 4] = [
     ("SeqCst", &["AcqRel"]),
@@ -337,18 +367,53 @@ fn orderings(text: &str) -> Vec<(usize, &'static str, &'static [&'static str])> 
         .collect()
 }
 
-/// Each non-Relaxed ordering in src/, and step in its `STEPS`, that no mutant
-/// weakening only that ordering takes it to (see tests/README.md).
+/// The offset in `text` of each atomic read-modify-write call.
+fn rmws(text: &str) -> Vec<usize> {
+    let mut offsets: Vec<usize> = RMWS
+        .iter()
+        .flat_map(|rmw| text.match_indices(rmw).map(|(i, _)| i))
+        .collect();
+    offsets.sort_unstable();
+    offsets
+}
+
+/// `file:line: code` for `offset` in `src`, or `None` if it is in a comment.
+fn location(file: &str, src: &str, offset: usize) -> Option<String> {
+    let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = src[offset..].find('\n').map_or(src.len(), |i| offset + i);
+    let line = &src[line_start..line_end];
+    let code_len = line.find("//").unwrap_or(line.len());
+    if offset - line_start >= code_len {
+        return None;
+    }
+    let line_no = src[..offset].matches('\n').count() + 1;
+    Some(format!("{file}:{line_no}: {}", line.trim()))
+}
+
+/// The atomic ops in src/, outside tests, that no mutant checks (see
+/// tests/README.md): each non-Relaxed ordering must be weakened to each of its
+/// `STEPS` by a mutant weakening only it, and each RMW not in `EXEMPT` replaced
+/// by a load and a store.
 fn uncovered(repo: &Path) -> Vec<String> {
     let count = |text: &str, ordering: &str| text.matches(&format!("Ordering::{ordering}")).count();
     // (file, offset) -> the orderings mutants weakened it to
     let mut weakened: HashMap<(&str, usize), HashSet<&str>> = HashMap::new();
+    // (file, offset) of the RMWs mutants replaced
+    let mut replaced: HashSet<(&str, usize)> = HashSet::new();
     for mutant in MUTANTS {
         let src = fs::read_to_string(repo.join(mutant.file)).unwrap();
         let starts: Vec<usize> = src.match_indices(mutant.old).map(|(i, _)| i).collect();
         let [start] = starts[..] else {
             continue; // reported as BROKEN
         };
+        let old_rmws = rmws(mutant.old);
+        let adds = |call: &str| mutant.new.matches(call).count() > mutant.old.matches(call).count();
+        let load_and_store = adds(".load(") && adds(".store(");
+        if let [offset] = old_rmws[..] {
+            if rmws(mutant.new).is_empty() && load_and_store {
+                replaced.insert((mutant.file, start + offset));
+            }
+        }
         let to: HashSet<&str> = ORDERINGS
             .into_iter()
             .filter(|o| count(mutant.new, o) > count(mutant.old, o))
@@ -369,29 +434,54 @@ fn uncovered(repo: &Path) -> Vec<String> {
     }
 
     let mut missing = Vec::new();
+    // (file, start, end) of each exempt op's code
+    let mut exempt = Vec::new();
+    for &Exempt { file, code } in EXEMPT {
+        let src = fs::read_to_string(repo.join(file)).unwrap();
+        let starts: Vec<usize> = src.match_indices(code).map(|(i, _)| i).collect();
+        let [start] = starts[..] else {
+            missing.push(format!(
+                "{file}: {code} (exempt, but matches {} times, not once)",
+                starts.len()
+            ));
+            continue;
+        };
+        exempt.push((file, start, start + code.len()));
+    }
+    let is_exempt = |file: &str, offset: usize| {
+        exempt
+            .iter()
+            .any(|&(f, start, end)| f == file && (start..end).contains(&offset))
+    };
+
     let mut paths = walk(&repo.join("src"), &[]);
     paths.sort();
     for path in paths {
-        if path.extension().is_none_or(|ext| ext != "rs") {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if !name.ends_with(".rs") || name.ends_with("_test.rs") {
             continue;
         }
         let file = path.strip_prefix(repo).unwrap().to_str().unwrap();
         let src = fs::read_to_string(&path).unwrap();
         for (offset, _, steps) in orderings(&src) {
-            let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
-            let line_end = src[offset..].find('\n').map_or(src.len(), |i| offset + i);
-            let line = &src[line_start..line_end];
-            let code_len = line.find("//").unwrap_or(line.len());
-            if offset - line_start >= code_len {
-                continue; // in a comment
-            }
-            let line_no = src[..offset].matches('\n').count() + 1;
-            let at = format!("{file}:{line_no}: {}", line.trim());
+            let Some(at) = location(file, &src, offset) else {
+                continue;
+            };
             let weakened_to = weakened.get(&(file, offset));
             for step in steps {
                 if !weakened_to.is_some_and(|w| w.contains(step)) {
                     missing.push(format!("{at} (no mutant weakens it to {step})"));
                 }
+            }
+        }
+        for offset in rmws(&src) {
+            let Some(at) = location(file, &src, offset) else {
+                continue;
+            };
+            if !is_exempt(file, offset) && !replaced.contains(&(file, offset)) {
+                missing.push(format!(
+                    "{at} (no mutant replaces it with a load and a store)"
+                ));
             }
         }
     }
@@ -439,7 +529,7 @@ fn main() -> ExitCode {
 
     let missing = uncovered(repo);
     if !missing.is_empty() {
-        println!("\nOrderings no mutant checks:");
+        println!("\nAtomic ops no mutant checks:");
         for at in &missing {
             println!("  {at}");
         }
