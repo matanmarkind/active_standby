@@ -10,8 +10,8 @@
 //!
 //! Works on a copy of the crate under `CARGO_TARGET_TMPDIR`, so the working
 //! tree is never touched. Each mutant is applied to that copy, checked, then
-//! reverted. They share one target directory, kept between runs, so only the
-//! crate itself is rebuilt for each.
+//! reverted. They build in the repo's own target directory, so only the crate
+//! itself is rebuilt for each.
 //!
 //! Each mutant is an exact text replacement that must match once. If the code
 //! it targets changes, it reports BROKEN instead of passing silently: update
@@ -70,7 +70,7 @@ const RACE: &[&str] = &[
 
 const LIVELOCK: &[&str] = &["Model exceeded maximum number of branches"];
 
-const TIMEOUT_SECS: u32 = 1200;
+const TIMEOUT_SECS: u32 = 300;
 
 const MUTANTS: &[Mutant] = &[
     // sync::AsLock
@@ -269,6 +269,10 @@ fn run_models(work: &Path, primitive: &str) -> String {
     let log = work.join("log");
     // One file for both, so that stdout and stderr stay in order.
     let file = fs::File::create(&log).unwrap();
+    // The repo's own target directory (`CARGO_TARGET_TMPDIR` is inside it), to
+    // reuse the dependencies its builds already compiled. The copy's `mutant`
+    // feature (see `main`) keeps the copy's own builds apart from the crate's.
+    let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
     let test = format!("{primitive}::exhaustive_fast");
     // `timeout` kills its whole process group, so the test binary too, not
     // just cargo.
@@ -287,7 +291,7 @@ fn run_models(work: &Path, primitive: &str) -> String {
         ])
         .current_dir(work.join("crate"))
         .env("RUSTFLAGS", "--cfg loom")
-        .env("CARGO_TARGET_DIR", work.join("target"))
+        .env("CARGO_TARGET_DIR", target_dir)
         .stdout(file.try_clone().unwrap())
         .stderr(file)
         .status()
@@ -542,6 +546,13 @@ fn main() -> ExitCode {
         fs::create_dir_all(copy.parent().unwrap()).unwrap();
         fs::copy(&file, &copy).unwrap();
     }
+    // A feature only the copy has, which gives its builds their own hashes in
+    // the shared target directory. Otherwise the last mutant's build, if a run
+    // stops before reverting it, would pass for the real crate's.
+    let manifest = crate_dir.join("Cargo.toml");
+    let features = "\n[features]\ndefault = [\"mutant\"]\nmutant = []\n";
+    let toml = fs::read_to_string(&manifest).unwrap() + features;
+    fs::write(&manifest, toml).unwrap();
 
     let mut failures = Vec::new();
     for mutant in MUTANTS {

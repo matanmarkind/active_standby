@@ -79,6 +79,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
       - run: cargo +nightly test --test loom --release
+      # With the models' flags and profile, so that it rebuilds only the crate.
+      - run: cargo +nightly test --test loom_mutants --release
       - run: tests/loom_parallel.sh 4 sync::exhaustive_full
       - run: tests/loom_parallel.sh 4 unsync::exhaustive_full
 
@@ -98,6 +100,8 @@ jobs:
       - run: cargo +nightly miri test --release
         env:
           MIRIFLAGS: -Zmiri-many-seeds=0..16
+      # Reuses the dependencies the step above built for Miri.
+      - run: cargo +nightly test --test miri_mutants
 
   asan:
     name: AddressSanitizer
