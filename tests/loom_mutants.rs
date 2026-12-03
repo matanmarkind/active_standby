@@ -17,16 +17,25 @@
 //! it targets changes, it reports BROKEN instead of passing silently: update
 //! it.
 //!
-//! A mutant only counts as killed if the models fail with one of loom's errors
-//! for a table read and written at once (`RACE` below). Any other failure (an
-//! assert on a table's value, loom giving up on a model that spins forever, an
-//! unrelated panic) is reported as WRONG KILL: the models failed, but not by
-//! catching the race.
+//! A mutant only counts as killed if the models fail in the one way it names
+//! (`Kill`). Any other failure (an assert on a table's value, an unrelated
+//! panic, the other `Kill`) is reported as WRONG KILL: the models failed, but
+//! not by catching the bug the mutant makes.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+/// How a mutant must make the models fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kill {
+    /// `TrackedCell` catches a table read and written at once.
+    Race,
+    /// Loom gives up on a model that spins forever, e.g. a write waiting on a
+    /// count that never reaches 0 (see tests/README.md).
+    Livelock,
+}
 
 struct Mutant {
     /// The part before the first `_` (sync or unsync) picks the
@@ -35,6 +44,7 @@ struct Mutant {
     file: &'static str,
     old: &'static str,
     new: &'static str,
+    kill: Kill,
 }
 
 const SYNC: &str = "src/primitives/sync.rs";
@@ -44,11 +54,13 @@ const UNSYNC: &str = "src/primitives/unsync.rs";
 /// writes) of the same table: either they aren't ordered by happens-before
 /// ("Causality violation"), or one starts while the other is still in progress
 /// on another thread ("currently reading from cell").
-const RACE: [&str; 3] = [
+const RACE: &[&str] = &[
     "Causality violation: Concurrent",
     "currently reading from cell",
     "currently writing to cell",
 ];
+
+const LIVELOCK: &[&str] = &["Model exceeded maximum number of branches"];
 
 const TIMEOUT_SECS: u32 = 1200;
 
@@ -57,24 +69,28 @@ const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "sync_reader_fence_acqrel",
         file: SYNC,
+        kill: Kill::Race,
         old: "fence(Ordering::SeqCst);\n            if self.active_table",
         new: "fence(Ordering::AcqRel);\n            if self.active_table",
     },
     Mutant {
         name: "sync_reload_relaxed",
         file: SYNC,
+        kill: Kill::Race,
         old: "if self.active_table.0.load(Ordering::Acquire) == table_ptr {",
         new: "if self.active_table.0.load(Ordering::Relaxed) == table_ptr {",
     },
     Mutant {
         name: "sync_writer_fence_acqrel",
         file: SYNC,
+        kill: Kill::Race,
         old: "fence(Ordering::SeqCst);\n        for shard in",
         new: "fence(Ordering::AcqRel);\n        for shard in",
     },
     Mutant {
         name: "sync_writer_loads_relaxed",
         file: SYNC,
+        kill: Kill::Race,
         old: "while shard.0.load(Ordering::Acquire) != 0 {",
         new: "while shard.0.load(Ordering::Relaxed) != 0 {",
     },
@@ -84,18 +100,44 @@ const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "sync_writer_checks_first_shard_only",
         file: SYNC,
+        kill: Kill::Race,
         old: "for shard in &*standby.readers {",
         new: "for shard in standby.readers.iter().take(1) {",
     },
     Mutant {
         name: "sync_guard_drop_relaxed",
         file: SYNC,
+        kill: Kill::Race,
         old: "self.counter.fetch_sub(1, Ordering::Release);",
         new: "self.counter.fetch_sub(1, Ordering::Relaxed);",
+    },
+    // Readers on one shard share its count, so its updates must be RMWs (see
+    // tests/README.md).
+    Mutant {
+        name: "sync_increment_load_store",
+        file: SYNC,
+        kill: Kill::Livelock,
+        old: "if counter.fetch_add(1, Ordering::Relaxed) > MAX_READERS_PER_SHARD {",
+        new: "if { let c = counter.load(Ordering::Relaxed); counter.store(c + 1, Ordering::Relaxed); c } > MAX_READERS_PER_SHARD {",
+    },
+    Mutant {
+        name: "sync_back_out_load_store",
+        file: SYNC,
+        kill: Kill::Livelock,
+        old: "counter.fetch_sub(1, Ordering::Relaxed);\n            #[cfg(loom)]",
+        new: "counter.store(counter.load(Ordering::Relaxed) - 1, Ordering::Relaxed);\n            #[cfg(loom)]",
+    },
+    Mutant {
+        name: "sync_guard_drop_load_store",
+        file: SYNC,
+        kill: Kill::Livelock,
+        old: "self.counter.fetch_sub(1, Ordering::Release);",
+        new: "self.counter.store(self.counter.load(Ordering::Relaxed) - 1, Ordering::Release);",
     },
     Mutant {
         name: "sync_swap_relaxed",
         file: SYNC,
+        kill: Kill::Race,
         old: "let res = self.active_table.compare_exchange(
             active_table,
             standby_table,
@@ -111,48 +153,56 @@ const MUTANTS: &[Mutant] = &[
     Mutant {
         name: "unsync_reader_fence_acqrel",
         file: UNSYNC,
+        kill: Kill::Race,
         old: "epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::SeqCst);",
         new: "epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::AcqRel);",
     },
     Mutant {
         name: "unsync_reader_epoch_store_relaxed",
         file: UNSYNC,
+        kill: Kill::Race,
         old: "epoch.store(old_epoch + 1, Ordering::Release);\n        fence(Ordering::SeqCst);",
         new: "epoch.store(old_epoch + 1, Ordering::Relaxed);\n        fence(Ordering::SeqCst);",
     },
     Mutant {
         name: "unsync_writer_fence_acqrel",
         file: UNSYNC,
+        kill: Kill::Race,
         old: "// reordered after a later load.\n            fence(Ordering::SeqCst);",
         new: "// reordered after a later load.\n            fence(Ordering::AcqRel);",
     },
     Mutant {
         name: "unsync_table_load_relaxed",
         file: UNSYNC,
+        kill: Kill::Race,
         old: "let active_table = unsafe { &*table.load(Ordering::Acquire) };",
         new: "let active_table = unsafe { &*table.load(Ordering::Relaxed) };",
     },
     Mutant {
         name: "unsync_swap_relaxed",
         file: UNSYNC,
+        kill: Kill::Race,
         old: "writer.active_table,\n                Ordering::Release,",
         new: "writer.active_table,\n                Ordering::Relaxed,",
     },
     Mutant {
         name: "unsync_await_epoch_relaxed",
         file: UNSYNC,
+        kill: Kill::Race,
         old: "Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),",
         new: "Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Relaxed),",
     },
     Mutant {
         name: "unsync_swap_epoch_relaxed",
         file: UNSYNC,
+        kill: Kill::Race,
         old: "let first_epoch_after_swap = table_and_epoch.epoch.load(Ordering::Acquire);",
         new: "let first_epoch_after_swap = table_and_epoch.epoch.load(Ordering::Relaxed);",
     },
     Mutant {
         name: "unsync_guard_drop_relaxed",
         file: UNSYNC,
+        kill: Kill::Race,
         old: "self.epoch.store(old_epoch + 1, Ordering::Release);",
         new: "self.epoch.store(old_epoch + 1, Ordering::Relaxed);",
     },
@@ -204,9 +254,10 @@ fn tail(log: &str) -> String {
     lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
-/// Prints how the models did on the mutant `name`, and returns why it isn't
-/// killed, if it isn't.
-fn verdict(name: &str, log: &str) -> Option<&'static str> {
+/// Prints how the models did on `mutant`, and returns why it isn't killed, if
+/// it isn't.
+fn verdict(mutant: &Mutant, log: &str) -> Option<&'static str> {
+    let name = mutant.name;
     if log.contains("could not compile") {
         println!(
             "BROKEN    {name}: doesn't compile (see below)\n{}",
@@ -238,11 +289,18 @@ fn verdict(name: &str, log: &str) -> Option<&'static str> {
         .collect();
     failed_tests.sort_unstable();
     let by = failed_tests.join(" ");
-    if RACE.iter().any(|race| log.contains(race)) {
-        println!("killed    {name}, by: {by}");
+    let failed_with = [(Kill::Race, RACE), (Kill::Livelock, LIVELOCK)]
+        .into_iter()
+        .find(|&(_, messages)| messages.iter().any(|message| log.contains(message)))
+        .map(|(kill, _)| kill);
+    if failed_with == Some(mutant.kill) {
+        println!("killed    {name} ({:?}), by: {by}", mutant.kill);
         return None;
     }
-    println!("WRONG KILL {name}: failed without a race, by: {by}");
+    println!(
+        "WRONG KILL {name}: expected {:?}, failed with {failed_with:?}, by: {by}",
+        mutant.kill
+    );
     // The panic messages, to see what the models caught instead.
     let lines: Vec<&str> = log.lines().collect();
     let panics: Vec<&str> = lines
@@ -269,7 +327,7 @@ fn check(work: &Path, mutant: &Mutant) -> Option<&'static str> {
     let primitive = mutant.name.split('_').next().unwrap();
     let log = run_models(work, primitive);
     fs::write(&path, &src).unwrap();
-    verdict(mutant.name, &log)
+    verdict(mutant, &log)
 }
 
 /// The offset in `text` of each non-Relaxed `Ordering::`, with the ordering
