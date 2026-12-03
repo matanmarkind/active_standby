@@ -285,9 +285,11 @@ fn check(work: &Path, mutant: &Mutant) -> Option<&'static str> {
 }
 
 /// The offset in `text` of each non-Relaxed `Ordering::`, with the ordering
-/// and its `STEPS`.
+/// and its `STEPS`. Skips std's atomics (`atomic::Ordering::`), which loom
+/// doesn't model, so no mutant of theirs could be killed.
 fn orderings(text: &str) -> Vec<(usize, &'static str, &'static [&'static str])> {
     text.match_indices("Ordering::")
+        .filter(|(i, _)| !text[..*i].ends_with("atomic::"))
         .filter_map(|(i, prefix)| {
             let rest = &text[i + prefix.len()..];
             let (ordering, steps) = STEPS.iter().find(|(o, _)| rest.starts_with(o))?;
@@ -332,7 +334,8 @@ fn uncovered(repo: &Path) -> Vec<String> {
     let mut paths = walk(&repo.join("src"), &[]);
     paths.sort();
     for path in paths {
-        if path.extension().is_none_or(|ext| ext != "rs") {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if !name.ends_with(".rs") || name.ends_with("_test.rs") {
             continue;
         }
         let file = path.strip_prefix(repo).unwrap().to_str().unwrap();
