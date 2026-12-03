@@ -26,8 +26,8 @@ How can we be confident that our loom tests are sufficient?
 ### Events
 
 The code is manually instrumented with events at points deemed interesting
-(only compiled for loom). We assert that the exhaustive tiers of tests hit
-every event.
+(only compiled for loom and Miri). We assert that the exhaustive tiers of
+tests hit every event.
 
 ### Mutations
 
@@ -171,12 +171,12 @@ Rust's aliasing rules: that nothing still holds a reference to a table, or a
 `Box` of it, once the other side may use it. Miri checks those, but only on the
 schedules a run takes, which rarely overlap two threads where a bug needs them
 to. `tests/stress.rs` makes such overlaps common by looping threads over the
-ops above on one lock. CI runs it under Miri, over many seeds, and under the
-sanitizers.
+ops above on one lock. CI runs it under Miri, over many seeds, each of which
+must take every path `coverage` counts, and under the sanitizers.
 
 # Updating Primitives
 
-- A new branch in the protocol gets a `loom_coverage` event.
+- A new branch in the protocol gets a `coverage` event.
 - New shared state, or a new way to use a handle or guard, gets a row in the
   table in `Why these ops`, and an op if none reaches it, in both
   `tests/loom.rs` and `tests/stress.rs`.

@@ -1,8 +1,12 @@
-//! Under loom, counts how often each interesting protocol path is taken, so
-//! the generated models in `tests/loom.rs` can check they reach every one.
+//! Under loom and Miri, counts how often each interesting protocol path is
+//! taken, so that the generated loom models (`tests/loom.rs`) and the stress
+//! tests (`tests/stress.rs`) can check they reach every one.
 //!
-//! The counts are per OS thread: loom runs a model's threads as coroutines on
-//! the thread that called `loom::model`, so parallel tests don't mix them.
+//! The counts are per OS thread, so that counting never orders two threads and
+//! hides a race. Loom runs a model's threads as coroutines on the thread that
+//! called `loom::model`, so that thread sees all of a model's counts. The
+//! stress tests' threads are real, so each takes its own and passes them back
+//! through `join`.
 
 use std::cell::RefCell;
 
