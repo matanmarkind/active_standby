@@ -72,15 +72,15 @@ const MUTANTS: &[Mutant] = &[
         name: "sync_reader_fence_acqrel",
         file: SYNC,
         kill: Kill::Race,
-        old: "fence(Ordering::SeqCst);\n            if self.active_table",
-        new: "fence(Ordering::AcqRel);\n            if self.active_table",
+        old: "fence(Ordering::SeqCst);\n            if !overflow",
+        new: "fence(Ordering::AcqRel);\n            if !overflow",
     },
     Mutant {
         name: "sync_reload_relaxed",
         file: SYNC,
         kill: Kill::Race,
-        old: "if self.active_table.0.load(Ordering::Acquire) == table_ptr {",
-        new: "if self.active_table.0.load(Ordering::Relaxed) == table_ptr {",
+        old: "self.active_table.0.load(Ordering::Acquire) == table_ptr",
+        new: "self.active_table.0.load(Ordering::Relaxed) == table_ptr",
     },
     Mutant {
         name: "sync_writer_fence_acqrel",
@@ -119,15 +119,15 @@ const MUTANTS: &[Mutant] = &[
         name: "sync_increment_load_store",
         file: SYNC,
         kill: Kill::Livelock,
-        old: "if counter.fetch_add(1, Ordering::Relaxed) > MAX_READERS_PER_SHARD {",
-        new: "if { let c = counter.load(Ordering::Relaxed); counter.store(c + 1, Ordering::Relaxed); c } > MAX_READERS_PER_SHARD {",
+        old: "counter.fetch_add(1, Ordering::Relaxed)",
+        new: "{ let c = counter.load(Ordering::Relaxed); counter.store(c + 1, Ordering::Relaxed); c }",
     },
     Mutant {
         name: "sync_back_out_load_store",
         file: SYNC,
         kill: Kill::Livelock,
-        old: "counter.fetch_sub(1, Ordering::Relaxed);\n            #[cfg(loom)]",
-        new: "counter.store(counter.load(Ordering::Relaxed) - 1, Ordering::Relaxed);\n            #[cfg(loom)]",
+        old: "counter.fetch_sub(1, Ordering::Relaxed);",
+        new: "counter.store(counter.load(Ordering::Relaxed) - 1, Ordering::Relaxed);",
     },
     Mutant {
         name: "sync_guard_drop_load_store",
@@ -140,16 +140,8 @@ const MUTANTS: &[Mutant] = &[
         name: "sync_swap_relaxed",
         file: SYNC,
         kill: Kill::Race,
-        old: "let res = self.active_table.compare_exchange(
-            active_table,
-            standby_table,
-            Ordering::Release,
-            Ordering::Relaxed,",
-        new: "let res = self.active_table.compare_exchange(
-            active_table,
-            standby_table,
-            Ordering::Relaxed,
-            Ordering::Relaxed,",
+        old: ".store(self.writer.standby, Ordering::Release);",
+        new: ".store(self.writer.standby, Ordering::Relaxed);",
     },
     // unsync::AsLockHandle
     Mutant {
@@ -184,8 +176,8 @@ const MUTANTS: &[Mutant] = &[
         name: "unsync_swap_relaxed",
         file: UNSYNC,
         kill: Kill::Race,
-        old: "writer.active_table,\n                Ordering::Release,",
-        new: "writer.active_table,\n                Ordering::Relaxed,",
+        old: ".store(writer.active_table, Ordering::Release);",
+        new: ".store(writer.active_table, Ordering::Relaxed);",
     },
     Mutant {
         name: "unsync_await_epoch_relaxed",
@@ -211,6 +203,9 @@ const MUTANTS: &[Mutant] = &[
 ];
 
 const ORDERINGS: [&str; 5] = ["SeqCst", "AcqRel", "Acquire", "Release", "Relaxed"];
+
+/// The calls that make an atomic read-modify-write.
+const RMWS: [&str; 3] = [".fetch_", ".compare_exchange", ".swap("];
 
 /// Each non-Relaxed ordering, with what mutants must weaken it to.
 const STEPS: [(&str, &[&str]); 4] = [
@@ -347,18 +342,49 @@ fn orderings(text: &str) -> Vec<(usize, &'static str, &'static [&'static str])> 
         .collect()
 }
 
-/// The non-Relaxed orderings in src/ that no mutant weakening only them
-/// weakens to each of their `STEPS` (see tests/README.md).
+/// The offset in `text` of each atomic read-modify-write call.
+fn rmws(text: &str) -> Vec<usize> {
+    let mut offsets: Vec<usize> = RMWS
+        .iter()
+        .flat_map(|rmw| text.match_indices(rmw).map(|(i, _)| i))
+        .collect();
+    offsets.sort_unstable();
+    offsets
+}
+
+/// `file:line: code` for `offset` in `src`, or `None` if it is in a comment.
+fn location(file: &str, src: &str, offset: usize) -> Option<String> {
+    let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = src[offset..].find('\n').map_or(src.len(), |i| offset + i);
+    let line = &src[line_start..line_end];
+    let code_len = line.find("//").unwrap_or(line.len());
+    if offset - line_start >= code_len {
+        return None;
+    }
+    let line_no = src[..offset].matches('\n').count() + 1;
+    Some(format!("{file}:{line_no}: {}", line.trim()))
+}
+
+/// The atomic ops in `src/primitives` that no mutant checks (see
+/// tests/README.md): each non-Relaxed ordering must be weakened to each of its
+/// `STEPS` by a mutant weakening only it, and each RMW replaced by a load and a
+/// store. `src/types.rs` holds only loom's instrumentation and the thread index
+/// allocator, which picks a shard but guards no data.
 fn uncovered(repo: &Path) -> Vec<String> {
     let count = |text: &str, ordering: &str| text.matches(&format!("Ordering::{ordering}")).count();
     // (file, offset) -> the orderings mutants weakened it to
     let mut weakened: HashMap<(&str, usize), HashSet<&str>> = HashMap::new();
+    // (file, offset) of the RMWs mutants replaced
+    let mut replaced: HashSet<(&str, usize)> = HashSet::new();
     for mutant in MUTANTS {
         let src = fs::read_to_string(repo.join(mutant.file)).unwrap();
         let starts: Vec<usize> = src.match_indices(mutant.old).map(|(i, _)| i).collect();
         let [start] = starts[..] else {
             continue; // reported as BROKEN
         };
+        if let ([offset], []) = (&rmws(mutant.old)[..], &rmws(mutant.new)[..]) {
+            replaced.insert((mutant.file, start + offset));
+        }
         let to: HashSet<&str> = ORDERINGS
             .into_iter()
             .filter(|o| count(mutant.new, o) > count(mutant.old, o))
@@ -379,7 +405,7 @@ fn uncovered(repo: &Path) -> Vec<String> {
     }
 
     let mut missing = Vec::new();
-    let mut paths = walk(&repo.join("src"), &[]);
+    let mut paths = walk(&repo.join("src/primitives"), &[]);
     paths.sort();
     for path in paths {
         let name = path.file_name().unwrap().to_str().unwrap();
@@ -389,20 +415,24 @@ fn uncovered(repo: &Path) -> Vec<String> {
         let file = path.strip_prefix(repo).unwrap().to_str().unwrap();
         let src = fs::read_to_string(&path).unwrap();
         for (offset, _, steps) in orderings(&src) {
-            let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
-            let line_end = src[offset..].find('\n').map_or(src.len(), |i| offset + i);
-            let line = &src[line_start..line_end];
-            let code_len = line.find("//").unwrap_or(line.len());
-            if offset - line_start >= code_len {
-                continue; // in a comment
-            }
-            let line_no = src[..offset].matches('\n').count() + 1;
-            let at = format!("{file}:{line_no}: {}", line.trim());
+            let Some(at) = location(file, &src, offset) else {
+                continue;
+            };
             let weakened_to = weakened.get(&(file, offset));
             for step in steps {
                 if !weakened_to.is_some_and(|w| w.contains(step)) {
                     missing.push(format!("{at} (no mutant weakens it to {step})"));
                 }
+            }
+        }
+        for offset in rmws(&src) {
+            let Some(at) = location(file, &src, offset) else {
+                continue;
+            };
+            if !replaced.contains(&(file, offset)) {
+                missing.push(format!(
+                    "{at} (no mutant replaces it with a load and a store)"
+                ));
             }
         }
     }
@@ -450,7 +480,7 @@ fn main() -> ExitCode {
 
     let missing = uncovered(repo);
     if !missing.is_empty() {
-        println!("\nOrderings no mutant checks:");
+        println!("\nAtomic ops no mutant checks:");
         for at in &missing {
             println!("  {at}");
         }

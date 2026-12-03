@@ -798,13 +798,9 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
             //
             // Release: a Reader that loads the new pointer must see our updates
             // to that table.
-            let res = table_and_epoch.table.compare_exchange(
-                writer.standby_table,
-                writer.active_table,
-                Ordering::Release,
-                Ordering::Relaxed,
-            );
-            assert_eq!(res, Ok(writer.standby_table));
+            table_and_epoch
+                .table
+                .store(writer.active_table, Ordering::Release);
 
             // Make sure that swap occurs before recording the epoch. This is the
             // Writer's half of the handshake in `Reader::read`, and must be a
