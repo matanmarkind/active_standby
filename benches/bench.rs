@@ -1,15 +1,9 @@
-/// Benchmarks for the table, using criterion so they run on stable. (example
-/// invocations in `tests/tests_script.sh`)
+/// Benchmarks for the table, using criterion so they run on stable.
 ///
 ///     $ cargo bench                         # everything
 ///     $ cargo bench -- rguard_work/unsync   # filter by regex on the benchmark id
 ///
 /// See the comment above `NUM_READERS` for what each benchmark measures.
-///
-/// Useful to also run this with tsan. In order to do that you need the rust src
-/// code:
-///
-///     $ rustup component add --toolchain nightly rust-src
 ///
 /// See historical benchmark results in "`active_standby/benches/records`/".
 use active_standby::UpdateTables;

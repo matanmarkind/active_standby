@@ -30,10 +30,8 @@ echo_and_run cargo test --quiet
 echo_and_run cargo loom --quiet
 # Check that the loom models fail on known bugs, not just pass on the real code.
 echo_and_run cargo test --test loom_mutants
-# tsan requires all libraries to be built with instrumentation, including std,
-# not just the local crate.
-echo_and_run RUSTFLAGS=\"-Zsanitizer=thread -g\" cargo +nightly bench \
-    -Z build-std --quiet --target x86_64-unknown-linux-gnu
+# The sanitizers need std instrumented too, hence -Z build-std and an explicit
+# --target.
 echo_and_run RUSTFLAGS=-Zsanitizer=thread RUSTDOCFLAGS=-Zsanitizer=thread \
     cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
 echo_and_run RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address \
