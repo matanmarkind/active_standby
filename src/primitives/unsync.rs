@@ -187,7 +187,8 @@ struct Writer<T> {
     // block creation of a new AsLockWriteGuard until there are no AsLockReadGuards left
     // pointing to the standby table.
     //
-    // {reader_id : first_epoch_after_swap}.
+    // {reader_id : first_epoch_after_swap}, only for readers that held a guard
+    // at the swap, so every epoch here is odd.
     blocking_readers: BlockingReaders,
 }
 
@@ -458,7 +459,7 @@ impl<T> Writer<T> {
                     Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),
                 };
 
-                let keep = epoch <= *first_epoch_after_swap && *first_epoch_after_swap % 2 != 0;
+                let keep = epoch <= *first_epoch_after_swap;
                 #[cfg(loom)]
                 if !keep {
                     if epoch == *first_epoch_after_swap + 1 {
