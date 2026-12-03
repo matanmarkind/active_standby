@@ -1,14 +1,24 @@
-//! Under loom, counts how often each interesting unsync protocol path is
-//! taken, so the generated models in `tests/loom.rs` can check they reach
-//! every one.
+//! Under loom, counts how often each interesting protocol path is taken, so
+//! the generated models in `tests/loom.rs` can check they reach every one.
 //!
 //! The counts are per OS thread: loom runs a model's threads as coroutines on
 //! the thread that called `loom::model`, so parallel tests don't mix them.
 
 use std::cell::RefCell;
 
+/// Each event is in exactly one of `SYNC` and `UNSYNC`, so that `NUM_EVENTS`
+/// counts them all and an event indexes its count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
+    // sync::AsLock
+    /// A read found the tables swapped after it announced itself on a shard,
+    /// and retried.
+    ReadRetried,
+    /// A write found a reader on a shard of the standby table, and had to
+    /// check it again.
+    WriteWaitedOnShard,
+
+    // unsync::AsLockHandle
     /// A write started with two or more readers to wait on.
     WriteWaitedOnMultipleReaders,
     /// A write checked the readers it waits on, and had to check again.
@@ -25,7 +35,10 @@ pub enum Event {
     NewReaderWhileWaitPending,
 }
 
-pub const ALL: &[Event] = &[
+/// The events of `sync::AsLock`.
+pub const SYNC: &[Event] = &[Event::ReadRetried, Event::WriteWaitedOnShard];
+/// The events of `unsync::AsLockHandle`.
+pub const UNSYNC: &[Event] = &[
     Event::WriteWaitedOnMultipleReaders,
     Event::WriteBlocked,
     Event::WaitEndedOnGuardDrop,
@@ -34,24 +47,27 @@ pub const ALL: &[Event] = &[
     Event::NewReaderWhileWaitPending,
 ];
 
+const NUM_EVENTS: usize = SYNC.len() + UNSYNC.len();
+
 std::thread_local! {
-    static COUNTS: RefCell<Vec<u64>> = RefCell::new(vec![0; ALL.len()]);
+    static COUNTS: RefCell<[u64; NUM_EVENTS]> = const { RefCell::new([0; NUM_EVENTS]) };
 }
 
 pub(crate) fn hit(event: Event) {
     COUNTS.with(|counts| counts.borrow_mut()[event as usize] += 1);
 }
 
-/// Returns and zeroes this thread's count of each event.
+/// Returns this thread's count of each of `events`, and zeroes every count.
 #[must_use]
-pub fn take() -> Vec<(Event, u64)> {
+pub fn take(events: &[Event]) -> Vec<(Event, u64)> {
     let counts =
-        COUNTS.with(|counts| std::mem::replace(&mut *counts.borrow_mut(), vec![0; ALL.len()]));
-    ALL.iter()
+        COUNTS.with(|counts| std::mem::replace(&mut *counts.borrow_mut(), [0; NUM_EVENTS]));
+    events
+        .iter()
         .map(|&event| (event, counts[event as usize]))
         .collect()
 }
 
 pub fn reset() {
-    let _ = take();
+    let _ = take(&[]);
 }
