@@ -37,14 +37,22 @@ We apply explicit code changes to the repo in order to test loom. Why?
   loom, meaning the loom tests will pass simply because they are blind to
   errors. Adding in known bugs confirms that the code is instrumented
   properly for loom to catch issues. A mutant only counts as caught if loom
-  reports the race; any other failure (e.g. an assert on a table's value)
-  doesn't show that loom saw it.
+  reports the failure that mutant names; any other failure (e.g. an assert
+  on a table's value) doesn't show that loom saw it.
 
 1. Validating orderings: loom running on the existing code can show that
   none of the atomic orderings are too weak. For the sake of performance
   though we also want to avoid using overly strict orderings. Our mutants are
   therefore weakening each atomic ordering 1 step, which we consider to be
   a fairly "complete" scope for mutations.
+
+1. Validating RMWs: readers on a shard share its count, so its updates must
+  be RMWs. These mutants replace each one with a load and a store. A lost
+  decrement leaves the count above 0, so a later write waits forever, a
+  livelock. A lost increment, or a store that ends the Release sequence of
+  other readers' decrements, lets a write mutate a table under a guard, a
+  race. In every scope tried, loom reached the livelock first, so that is the
+  failure these mutants must cause.
 
 1. Determining scopes: Which set of programs is sufficient? Our answer to that
   is taken from the above point. Our minimal scope is the smallest one whose
