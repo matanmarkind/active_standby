@@ -138,16 +138,8 @@ const MUTANTS: &[Mutant] = &[
         name: "sync_swap_relaxed",
         file: SYNC,
         kill: Kill::Race,
-        old: "let res = self.active_table.compare_exchange(
-            active_table,
-            standby_table,
-            Ordering::Release,
-            Ordering::Relaxed,",
-        new: "let res = self.active_table.compare_exchange(
-            active_table,
-            standby_table,
-            Ordering::Relaxed,
-            Ordering::Relaxed,",
+        old: ".store(self.writer.standby, Ordering::Release);",
+        new: ".store(self.writer.standby, Ordering::Relaxed);",
     },
     // unsync::AsLockHandle
     Mutant {

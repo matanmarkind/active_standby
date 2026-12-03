@@ -128,6 +128,13 @@ impl<T> Mutex<T> {
             inner: InnerMutex::new(t),
         }
     }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        #[cfg(loom)]
+        return self.inner.get_mut().unwrap();
+        #[cfg(not(loom))]
+        return self.inner.get_mut();
+    }
 }
 
 impl<T> Drop for MutexGuard<'_, T> {
