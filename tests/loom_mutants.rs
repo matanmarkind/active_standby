@@ -182,8 +182,8 @@ const MUTANTS: &[Mutant] = &[
         name: "unsync_swap_relaxed",
         file: UNSYNC,
         kill: Kill::Race,
-        old: "writer.active_table,\n                Ordering::Release,",
-        new: "writer.active_table,\n                Ordering::Relaxed,",
+        old: ".store(writer.active_table, Ordering::Release);",
+        new: ".store(writer.active_table, Ordering::Relaxed);",
     },
     Mutant {
         name: "unsync_await_epoch_relaxed",
