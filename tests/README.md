@@ -164,8 +164,19 @@ Cloning the `Arc` touches no lock state, moving it to a new thread is just
 another thread, `num_shards` reads only what construction set, and `Debug`
 and `compare_tables` do what `Write` and `Read` do.
 
-## Updating Primitives
+# Miri
+
+Loom checks that readers and the writer never use a table at once, but not
+Rust's aliasing rules: that nothing still holds a reference to a table, or a
+`Box` of it, once the other side may use it. Miri checks those, but only on the
+schedules a run takes, which rarely overlap two threads where a bug needs them
+to. `tests/stress.rs` makes such overlaps common by looping threads over the
+ops above on one lock. CI runs it under Miri, over many seeds, and under the
+sanitizers.
+
+# Updating Primitives
 
 - A new branch in the protocol gets a `loom_coverage` event.
 - New shared state, or a new way to use a handle or guard, gets a row in the
-  table in `Why these ops`, and an op if none reaches it.
+  table in `Why these ops`, and an op if none reaches it, in both
+  `tests/loom.rs` and `tests/stress.rs`.
