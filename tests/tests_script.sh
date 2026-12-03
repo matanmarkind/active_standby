@@ -39,7 +39,7 @@ echo_and_run RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address \
 
 # Miri specifies the crate should be cleaned beforehand.
 echo_and_run cargo clean
-echo_and_run cargo +nightly miri test --quiet
+echo_and_run cargo +nightly miri test --release --quiet
 # Check that the stress tests fail under Miri on known Undefined Behavior.
 echo_and_run cargo test --test miri_mutants
 echo_and_run cargo bench --quiet

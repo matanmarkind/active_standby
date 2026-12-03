@@ -79,7 +79,7 @@ as_ptr_cast_mut = "deny"
 # Transmutes between types whose layout isn't guaranteed.
 transmute_undefined_repr = "deny"
 # Side effects inside `debug_assert!` vanish in release builds, so tests
-# (debug) and loom (--release) would exercise different code.
+# (debug) and loom and Miri (--release) would exercise different code.
 debug_assert_with_mut_call = "deny"
 
 # From the restriction group: every `unsafe {}` block needs a `// SAFETY:`
