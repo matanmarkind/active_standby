@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 270
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@stable
       - run: tests/loom_parallel.sh 4 ${{ matrix.primitive }}::sampled_large
         env:
           PROPTEST_CASES: 1

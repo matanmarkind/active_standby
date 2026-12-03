@@ -17,7 +17,7 @@ copies=$1
 test=$2
 
 export RUSTFLAGS="--cfg loom"
-bin=$(cargo +nightly test --test loom --release --no-run --message-format=json-render-diagnostics |
+bin=$(cargo test --test loom --release --no-run --message-format=json-render-diagnostics |
     jq -r 'select(.reason == "compiler-artifact" and .target.name == "loom" and .target.kind == ["test"]) | .executable')
 if [ -z "$bin" ]; then
     echo "couldn't build the loom tests"
