@@ -30,8 +30,8 @@
 /// are single threaded, as Writer does update the systems state. `AsLockHandle`
 /// must also guarantee that Writer outlives all Readers since Writer owns the
 /// tables.
-#[cfg(loom)]
-use crate::loom_coverage;
+#[cfg(any(loom, miri))]
+use crate::coverage;
 use crate::types::*;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -402,9 +402,9 @@ impl<T> Writer<T> {
     /// a swap, we may have a `Reader` pointing to the `standby_table`. This is
     /// covered though since Writer single threaded (enforced by `AsLockHandle`).
     pub fn new_reader(&mut self) -> Reader<T> {
-        #[cfg(loom)]
+        #[cfg(any(loom, miri))]
         if !self.blocking_readers.is_empty() {
-            loom_coverage::hit(loom_coverage::Event::NewReaderWhileWaitPending);
+            coverage::hit(coverage::Event::NewReaderWhileWaitPending);
         }
         let readers = Arc::clone(&self.readers);
 
@@ -434,9 +434,9 @@ impl<T> Writer<T> {
     /// This means that the Writer can produce an `AsLockWriteGuard` to it and perform
     /// updates.
     fn await_standby_table_free(&mut self) {
-        #[cfg(loom)]
+        #[cfg(any(loom, miri))]
         if self.blocking_readers.len() >= 2 {
-            loom_coverage::hit(loom_coverage::Event::WriteWaitedOnMultipleReaders);
+            coverage::hit(coverage::Event::WriteWaitedOnMultipleReaders);
         }
         while !self.blocking_readers.is_empty() {
             #[cfg_attr(not(debug_assertions), expect(unused_mut))]
@@ -449,8 +449,8 @@ impl<T> Writer<T> {
                 let epoch = match readers.by_id.get(id) {
                     None => {
                         // This Reader has been dropped.
-                        #[cfg(loom)]
-                        loom_coverage::hit(loom_coverage::Event::WaitEndedOnReaderDropped);
+                        #[cfg(any(loom, miri))]
+                        coverage::hit(coverage::Event::WaitEndedOnReaderDropped);
                         return false;
                     }
                     // Acquire is required, to pair with the Release store in
@@ -460,20 +460,20 @@ impl<T> Writer<T> {
                 };
 
                 let keep = epoch <= *first_epoch_after_swap;
-                #[cfg(loom)]
+                #[cfg(any(loom, miri))]
                 if !keep {
                     if epoch == *first_epoch_after_swap + 1 {
-                        loom_coverage::hit(loom_coverage::Event::WaitEndedOnGuardDrop);
+                        coverage::hit(coverage::Event::WaitEndedOnGuardDrop);
                     } else {
-                        loom_coverage::hit(loom_coverage::Event::WaitEndedOnLaterGuard);
+                        coverage::hit(coverage::Event::WaitEndedOnLaterGuard);
                     }
                 }
                 keep
             });
 
             if !self.blocking_readers.is_empty() {
-                #[cfg(loom)]
-                loom_coverage::hit(loom_coverage::Event::WriteBlocked);
+                #[cfg(any(loom, miri))]
+                coverage::hit(coverage::Event::WriteBlocked);
                 // Instead of just busy looping we will (potentially) yield this
                 // thread and come back when the OS returns to us.
                 spin_loop();

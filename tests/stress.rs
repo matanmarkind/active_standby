@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 
+#[cfg(miri)]
+use active_standby::coverage::{self, Event};
+
 /// Something a thread does with its own handle, as in `tests/loom.rs`.
 /// `Reclone` and `MoveHandle` add no race to sync (see tests/README.md), but
 /// cost little here.
@@ -27,17 +30,22 @@ enum Op {
     ReadAcrossSwap,
 }
 
-/// How a thread's `run` ends: done, or carrying on in a new thread, which the
-/// test joins. Not joined by the thread that moved, so that threads replace
-/// each other rather than nest.
-enum Exit {
-    Done,
-    Moved(thread::JoinHandle<Exit>),
+/// How a thread's `run` ends: with the paths it took, and the new thread it
+/// moved to, if any, which the test joins. Not joined by the thread that moved,
+/// so that threads replace each other rather than nest.
+struct Exit {
+    #[cfg(miri)]
+    took: Vec<Event>,
+    moved: Option<thread::JoinHandle<Exit>>,
 }
 
 /// What a thread holds to use the lock: its own unsync handle, or an `Arc` of
 /// the sync lock.
 trait Handle: Clone + Send + 'static {
+    /// The paths a run must take. Only under Miri: natively, a run's schedules
+    /// vary too much to require every path.
+    #[cfg(miri)]
+    const EVENTS: &'static [Event];
     fn read(&self) -> impl Deref<Target = u64>;
     fn write(&self) -> impl WriteGuard;
 }
@@ -80,6 +88,8 @@ struct Thread<H: Handle> {
 }
 
 impl Handle for active_standby::unsync::AsLockHandle<u64> {
+    #[cfg(miri)]
+    const EVENTS: &'static [Event] = coverage::UNSYNC;
     fn read(&self) -> impl Deref<Target = u64> {
         active_standby::unsync::AsLockHandle::read(self)
     }
@@ -89,6 +99,8 @@ impl Handle for active_standby::unsync::AsLockHandle<u64> {
 }
 
 impl Handle for Arc<active_standby::sync::AsLock<u64>> {
+    #[cfg(miri)]
+    const EVENTS: &'static [Event] = coverage::SYNC;
     fn read(&self) -> impl Deref<Target = u64> {
         active_standby::sync::AsLock::read(self)
     }
@@ -135,7 +147,7 @@ impl<H: Handle> Thread<H> {
                 self.shared.finished.fetch_add(1, Ordering::Relaxed);
             }
             if self.step >= steps && self.shared.finished.load(Ordering::Relaxed) >= THREADS {
-                return Exit::Done;
+                return Self::exit(None);
             }
             let pass = self.step / OPS.len();
             let op = OPS[(self.start + self.step) % OPS.len()];
@@ -150,9 +162,24 @@ impl<H: Handle> Thread<H> {
                     self.floor = wrote(self.floor, value);
                 }
                 Op::Reclone => self.handle = self.handle.clone(),
-                Op::MoveHandle => return Exit::Moved(thread::spawn(move || self.run())),
+                Op::MoveHandle => {
+                    let next = thread::spawn(move || self.run());
+                    return Self::exit(Some(next));
+                }
                 Op::ReadAcrossSwap => self.read_across_swap(pass),
             }
+        }
+    }
+
+    fn exit(moved: Option<thread::JoinHandle<Exit>>) -> Exit {
+        Exit {
+            #[cfg(miri)]
+            took: coverage::take(H::EVENTS)
+                .into_iter()
+                .filter(|&(_, count)| count > 0)
+                .map(|(event, _)| event)
+                .collect(),
+            moved,
         }
     }
 
@@ -241,12 +268,19 @@ fn stress<H: Handle>(handle: &H) {
             thread::spawn(move || thread.run())
         })
         .collect();
+    #[cfg(miri)]
+    let mut missed = H::EVENTS.to_vec();
     for thread in threads {
-        let mut exit = thread.join().unwrap();
-        while let Exit::Moved(next) = exit {
-            exit = next.join().unwrap();
+        let mut next = Some(thread);
+        while let Some(thread) = next {
+            let exit = thread.join().unwrap();
+            #[cfg(miri)]
+            missed.retain(|event| !exit.took.contains(event));
+            next = exit.moved;
         }
     }
+    #[cfg(miri)]
+    assert!(missed.is_empty(), "no thread took these paths: {missed:?}");
 
     let value = 2 * shared.writes.load(Ordering::Relaxed);
     assert_eq!(*handle.read(), value);

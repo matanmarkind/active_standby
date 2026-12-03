@@ -8,7 +8,7 @@
 // Generated models. See tests/README.md for what a program may do, and why
 // these ops are enough.
 
-use active_standby::loom_coverage::{self, Event};
+use active_standby::coverage::{self, Event};
 use active_standby::UpdateTables;
 use loom::sync::Arc;
 use loom::thread;
@@ -375,11 +375,11 @@ fn exhaustive(scope: &Scope, events: &[Event]) {
         .step_by(shard_count)
         .collect();
     let start = std::time::Instant::now();
-    loom_coverage::reset();
+    coverage::reset();
     for program in &programs {
         check(program, scope.preemption_bound, None);
     }
-    let counts = loom_coverage::take(events);
+    let counts = coverage::take(events);
     eprintln!("{} programs in {:?}", programs.len(), start.elapsed());
     if shard_count > 1 {
         return;
@@ -501,13 +501,13 @@ mod sync {
 
     #[test]
     fn exhaustive_fast() {
-        exhaustive(&FAST, loom_coverage::SYNC);
+        exhaustive(&FAST, coverage::SYNC);
     }
 
     #[test]
     #[ignore = "too slow to run every time, CI runs it with tests/loom_parallel.sh"]
     fn exhaustive_full() {
-        exhaustive(&FULL, loom_coverage::SYNC);
+        exhaustive(&FULL, coverage::SYNC);
     }
 
     proptest! {
@@ -559,13 +559,13 @@ mod unsync {
 
     #[test]
     fn exhaustive_fast() {
-        exhaustive(&FAST, loom_coverage::UNSYNC);
+        exhaustive(&FAST, coverage::UNSYNC);
     }
 
     #[test]
     #[ignore = "too slow to run every time, CI runs it with tests/loom_parallel.sh"]
     fn exhaustive_full() {
-        exhaustive(&FULL, loom_coverage::UNSYNC);
+        exhaustive(&FULL, coverage::UNSYNC);
     }
 
     proptest! {
