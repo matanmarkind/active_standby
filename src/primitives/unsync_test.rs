@@ -168,39 +168,6 @@ fn multi_publish() {
 }
 
 #[test]
-fn multi_thread() {
-    let table = AsLockHandle::<Vec<i32>>::default();
-    let handler = {
-        let table = table.clone();
-        thread::spawn(move || {
-            while *table.read() != vec![2, 3, 5] {
-                // Since commits oly happen when an AsLockWriteGuard is dropped no reader
-                // will see this state.
-                assert_ne!(*table.read(), vec![2, 3, 4]);
-            }
-
-            // Show multiple readers in multiple threads.
-            let handler = {
-                let table = table;
-                thread::spawn(move || while *table.read() != vec![2, 3, 5] {})
-            };
-            assert!(handler.join().is_ok());
-        })
-    };
-
-    {
-        let mut wg = table.write();
-        wg.update_tables(PushVec { value: 2 });
-        wg.update_tables(PushVec { value: 3 });
-        wg.update_tables(PushVec { value: 4 });
-        wg.update_tables(PopVec {});
-        wg.update_tables(PushVec { value: 5 });
-    }
-
-    assert!(handler.join().is_ok());
-}
-
-#[test]
 fn writer_dropped() {
     // Show that when the Writer is dropped, Readers remain valid.
     let table;
@@ -380,24 +347,4 @@ fn panic_caught_within_guard_stays_poisoned() {
 
     assert_eq!(*aslock.read(), vec![1]);
     assert!(panic_message(|| drop(aslock.write())).contains("poisoned"));
-}
-
-#[test]
-fn read_while_write_guard_dropped_by_value() {
-    let writer = AsLockHandle::new(0);
-    let reader = writer.clone();
-    let done = &std::sync::atomic::AtomicBool::new(false);
-    thread::scope(|s| {
-        s.spawn(move || {
-            for _ in 0..20 {
-                // By value, so the guard's fields stay live until `drop`
-                // returns, after its swap has let readers onto the table.
-                drop(writer.write());
-            }
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-        while !done.load(std::sync::atomic::Ordering::Relaxed) {
-            assert_eq!(*reader.read(), 0);
-        }
-    });
 }

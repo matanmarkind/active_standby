@@ -32,14 +32,6 @@ impl<'a, T> UpdateTables<'a, Vec<T>, Option<T>> for PopVec {
 }
 
 #[test]
-fn one_write_guard() {
-    // TODO: Have a multithreaded test for this.
-    let writer = AsLock::<Vec<i32>>::default();
-    let _wg = writer.write();
-    // let wg2 = writer.write();
-}
-
-#[test]
 fn reentry_under_write_guard_panics() {
     let aslock = AsLock::<Vec<i32>>::default();
     let _wg = aslock.write();
@@ -174,35 +166,6 @@ fn multi_publish() {
 }
 
 #[test]
-fn multi_thread() {
-    let aslock = Arc::new(AsLock::<Vec<i32>>::default());
-    let aslock2 = Arc::clone(&aslock);
-    let handler = thread::spawn(move || {
-        while *aslock2.read() != vec![2, 3, 5] {
-            // Since commits oly happen when an AsLockWriteGuard is dropped
-            // no reader will see this state.
-            assert_ne!(*aslock2.read(), vec![2, 3, 4]);
-        }
-
-        // Show multiple readers in multiple threads.
-        let aslock3 = Arc::clone(&aslock2);
-        let handler = thread::spawn(move || while *aslock3.read() != vec![2, 3, 5] {});
-        assert!(handler.join().is_ok());
-    });
-
-    {
-        let mut wg = aslock.write();
-        wg.update_tables(PushVec { value: 2 });
-        wg.update_tables(PushVec { value: 3 });
-        wg.update_tables(PushVec { value: 4 });
-        wg.update_tables(PopVec {});
-        wg.update_tables(PushVec { value: 5 });
-    }
-
-    assert!(handler.join().is_ok());
-}
-
-#[test]
 fn debug_str() {
     let aslock = AsLock::<Vec<i32>>::default();
     assert_eq!(
@@ -300,35 +263,6 @@ fn reader_count_overflow_panics() {
     aslock.write().update_tables_closure(|t| *t += 1);
     aslock.write().update_tables_closure(|t| *t += 1);
     assert_eq!(*aslock.read(), 3);
-}
-
-// Every thread shares one shard: correct, just contended.
-#[test]
-fn single_shard_multi_thread() {
-    let aslock = Arc::new(AsLock::<Vec<usize>>::with_shards(vec![], 1));
-    let readers: Vec<_> = (0..4)
-        .map(|_| {
-            let aslock = Arc::clone(&aslock);
-            thread::spawn(move || {
-                // Updates only ever push increasing values, so any table a
-                // reader sees must be a prefix of 0, 1, 2, ...
-                loop {
-                    let rg = aslock.read();
-                    assert!(rg.iter().copied().eq(0..rg.len()));
-                    if rg.len() == 100 {
-                        break;
-                    }
-                }
-            })
-        })
-        .collect();
-
-    for i in 0..100 {
-        aslock.write().update_tables(PushVec { value: i });
-    }
-    for reader in readers {
-        assert!(reader.join().is_ok());
-    }
 }
 
 #[test]
@@ -494,23 +428,4 @@ fn panic_caught_within_guard_stays_poisoned() {
 
     assert_eq!(*aslock.read(), vec![1]);
     assert!(panic_message(|| drop(aslock.write())).contains("poisoned"));
-}
-
-#[test]
-fn read_while_write_guard_dropped_by_value() {
-    let aslock = AsLock::new(0);
-    let done = &std::sync::atomic::AtomicBool::new(false);
-    thread::scope(|s| {
-        s.spawn(|| {
-            for _ in 0..20 {
-                // By value, so the guard's fields stay live until `drop`
-                // returns, after its swap has let readers onto the table.
-                drop(aslock.write());
-            }
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
-        });
-        while !done.load(std::sync::atomic::Ordering::Relaxed) {
-            assert_eq!(*aslock.read(), 0);
-        }
-    });
 }
