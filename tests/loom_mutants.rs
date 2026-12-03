@@ -285,9 +285,12 @@ fn check(work: &Path, mutant: &Mutant) -> Option<&'static str> {
 }
 
 /// The offset in `text` of each non-Relaxed `Ordering::`, with the ordering
-/// and its `STEPS`.
+/// and its `STEPS`. Skips std's atomics, which src/ spells out in full
+/// (`std::sync::atomic::Ordering::`): loom doesn't model them, so no mutant
+/// of theirs could be killed.
 fn orderings(text: &str) -> Vec<(usize, &'static str, &'static [&'static str])> {
     text.match_indices("Ordering::")
+        .filter(|(i, _)| !text[..*i].ends_with("std::sync::atomic::"))
         .filter_map(|(i, prefix)| {
             let rest = &text[i + prefix.len()..];
             let (ordering, steps) = STEPS.iter().find(|(o, _)| rest.starts_with(o))?;
