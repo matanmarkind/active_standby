@@ -95,6 +95,11 @@ guard only the waiting thread could drop, which deadlocks by design (see the
 failure is a bug in the lock. Sharing a `&guard` with scoped threads adds no
 race, since the scope ends before the guard drops.
 
+The loom tests build with `--release`, so they leave out debug builds'
+deadlock detection (see "Debug builds" in the top-level README): a mistake
+there could only make a debug build panic wrongly or deadlock, never race on
+a table. The unit tests cover it.
+
 The ops must race each piece of shared state against every other access to it,
 with each side on any thread the API lets it run on (see `Why these ops` for
 each primitive).

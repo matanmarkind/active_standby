@@ -140,19 +140,29 @@
 //! }
 //! ```
 //!
-//! ## Testing
-//! There are a number of tests that come with `active_standby` (see
-//! `tests/tests_script.sh` for examples):
+//! ## Testing code that uses `active_standby`
 //!
-//! [unittests](https://doc.rust-lang.org/book/ch11-01-writing-tests.html)
+//! ### Debug builds
 //!
-//! [benchmarks](https://doc.rust-lang.org/unstable-book/library-features/test.html)
+//! Debug builds panic, instead of deadlocking, when a thread would wait on a
+//! read guard only it could drop (see the `# Deadlocks` docs of
+//! [`sync::AsLock::write`], [`unsync::AsLockHandle::write`] and
+//! [`unsync::AsLockHandle`]'s `clone`). So running your own tests in debug
+//! turns these deadlocks into panics at the call that would hang. Locking a
+//! lock whose write guard the thread already holds panics in every build.
 //!
-//! [loom](https://crates.io/crates/loom)
+//! ### Loom
 //!
-//! [LLVM Sanitizers](https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html)
-//!
-//! [Miri](https://github.com/rust-lang/miri)
+//! Build your [loom](https://crates.io/crates/loom) tests with `--cfg loom`
+//! (e.g. `RUSTFLAGS="--cfg loom" cargo test --release`), and `active_standby`
+//! builds on loom's atomics, `Arc`, mutexes and thread locals, and tracks every
+//! access to its two tables, so in that build, use it only inside
+//! `loom::model`. A loom model of your code then also explores
+//! `active_standby`'s own synchronization, and loom reports a race if a reader
+//! and the writer could use the same table at once. Depend on loom 0.7, the
+//! version `active_standby` uses, so that both share one loom. Under loom, a
+//! thread blocked on the write lock doesn't notice that the lock's holder waits
+//! on its read guard.
 
 mod macros;
 pub(crate) mod types;
