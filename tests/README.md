@@ -6,13 +6,68 @@ is built on 2 pillars:
 
 # Loom
 
-Loom is a tool which takes a program and tests every potential interleaving of
-operations (pre-emptions). It runs deterministically on the program it is given.
-Since the search space for loom to checks expands in a combinatorial manner
-with the complexity of the program and the number of pre-emptions, the approach
-is to generate many different programs which loom can check.
+Bugs in this crate are basically races between readers and writers, which
+are very difficult to test for: one in a million timing or potentially never
+given differences in hardware (x86 vs ARM).
+[loom](https://crates.io/crates/loom) finds them by deterministically exploring
+every interleaving a program can experience, up to a bound on preemptions.
 
-## Ops
+Since the search space for loom to check expands in a combinatorial manner
+with the complexity of the program and the number of preemptions, the approach
+is to generate many small programs which loom can check quickly.
+
+Loom can't see the tables, which are plain memory; `TrackedCell`
+(`src/types.rs`) is how it sees a reader and the writer use the same one.
+
+## Completeness
+
+How can we be confident that our loom tests are sufficient?
+
+### Events
+
+The code is manually instrumented with events at points deemed interesting
+(only compiled for loom). We assert that the exhaustive tiers of tests hit
+every event.
+
+### Mutations
+
+We apply explicit code changes to the repo in order to test loom. Why?
+
+1. Checking the checker: It is challenging to properly instrument code for
+  loom, meaning the loom tests will pass simply because they are blind to
+  errors. Adding in known bugs confirms that the code is instrumented
+  properly for loom to catch issues. A mutant only counts as caught if loom
+  reports the race; any other failure (e.g. an assert on a table's value)
+  doesn't show that loom saw it.
+
+1. Validating orderings: loom running on the existing code can show that
+  none of the atomic orderings are too weak. For the sake of performance
+  though we also want to avoid using overly strict orderings. Our mutants are
+  therefore weakening each atomic ordering 1 step, which we consider to be
+  a fairly "complete" scope for mutations.
+
+1. Determining scopes: Which set of programs is sufficient? Our answer to that
+  is taken from the above point. Our minimal scope is the smallest one whose
+  programs catch every mutant, which sets the fastest tier (see Test Tiers).
+
+## Test Tiers
+
+There are 3 tiers of testing:
+
+- exhaustive_fast - the smallest scope needed to catch all mutants. Run via
+  `cargo loom`.
+
+- exhaustive_full - expands the scope in each dimension: preemptions, threads,
+  ops. Run in CI. Run via `tests/loom_parallel.sh $(nproc) exhaustive_full`.
+
+- sampled_large - large programs with many preemptions. Each one can take
+  a long time and there is a huge number of potential programs. This is
+  run nightly. Run via
+  `PROPTEST_CASES=1 tests/loom_parallel.sh $(nproc) sampled_large`. If it
+  finds a bug, proptest shrinks the program; widen the exhaustive tiers to
+  cover it.
+
+## Unsync Ops
 
 Each thread owns one handle and does a list of:
 
@@ -24,7 +79,7 @@ Each thread owns one handle and does a list of:
   the write guard, then the guard.
 
 The set of ops and their semantics were selected based on the traits in
-`send_sync.rs`. So if those change (e.g. guards become `Send`) we would need to
+`tests/send_sync.rs`. So if those change (e.g. guards become `Send`) we would need to
 update how the tests work.
 
 A program may use the lock in any way safe Rust allows, except waiting on a
@@ -32,7 +87,7 @@ guard only the waiting thread could drop, which deadlocks by design (see
 `write` and `clone`). So a thread's guard never outlives its op, and any
 failure is a bug in the lock.
 
-## Why these ops
+### Why these ops
 
 The ops must race each piece of shared state against every other access to it,
 with each side on any thread the API lets it run on:
@@ -59,33 +114,8 @@ cloned on main before the threads start, since later clones are `Reclone`s.
 Programs with nothing to race, no write or only one thread doing anything, are
 left out.
 
-This is an argument, not a proof. Two checks back it: the exhaustive tiers fail
-unless every path `loom_coverage` counts is taken, and the mutants
-(`tests/loom_mutants.py`) show that every ordering in `unsync` is needed by some
-program in `exhaustive_fast`.
-
-## Tiers
-
-| | preemptions | threads | ops | which ops |
-|---|---|---|---|---|
-| `exhaustive_fast` | 1 | 2 | 3 in all | `Read`, `Reclone`, `ReadAcrossSwap` |
-| `exhaustive_full` | 2 | 3 | 5 in all | all |
-| `sampled_large` | 3 | 4 | 8 in all | all |
-
-Threads include the ones `MoveHandle` starts. `exhaustive_fast`
-is the smallest scope that takes every path and kills every mutant, and
-`exhaustive_full` is a margin over it. `sampled_large` looks past both, and
-proptest shrinks a failing program: if it finds a bug, widen the exhaustive
-tiers to cover it. The larger two are `#[ignore]`d. CI runs `exhaustive_full`
-split over 4 cores, and `sampled_large` nightly
-(`.github/workflows/loom-nightly.yml`).
-
-    RUSTFLAGS="--cfg loom" cargo +nightly test --test loom --release
-    tests/loom_parallel.sh $(nproc) exhaustive_full
-    PROPTEST_CASES=1 tests/loom_parallel.sh $(nproc) sampled_large
-
-## Changing the lock
+## Updating Primitives
 
 - A new branch in the protocol gets a `loom_coverage` event.
 - New shared state, or a new way to use a handle or guard, gets a row in the
-  table above, and an op if none reaches it.
+  table in `Why these ops`, and an op if none reaches it.

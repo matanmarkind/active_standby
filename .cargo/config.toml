@@ -2,3 +2,4 @@
 audit = ["bin", "cargo-audit"]
 outdated = ["bin", "cargo-outdated"]
 udeps = ["bin", "cargo-udeps"]
+loom = ["--config", "build.rustflags=['--cfg', 'loom']", "test", "--test", "loom", "--release"]

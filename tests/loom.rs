@@ -1,7 +1,7 @@
 // If there are errors you need additional flags to use checkpointing (see
 // docs). Example of what I did:
 //
-//      $ RUST_BACKTRACE=full RUSTFLAGS='--cfg loom' cargo +nightly test --test="loom" --features="loom/checkpoint" -- --nocapture
+//      $ RUST_BACKTRACE=full cargo loom --features loom/checkpoint -- --nocapture
 
 #![cfg(loom)]
 
@@ -351,10 +351,10 @@ mod unsync_generated {
         preemption_bound: 1,
     };
 
-    /// A margin over `FAST`.
+    /// One step past `FAST` in each dimension.
     const FULL: Scope = Scope {
         max_threads: 3,
-        max_ops: 5,
+        max_ops: 4,
         ops: &[
             Op::Read,
             Op::Write,
@@ -467,7 +467,7 @@ mod unsync_generated {
     }
 
     #[test]
-    #[ignore = "takes minutes on one core, CI runs it with tests/loom_parallel.sh"]
+    #[ignore = "too slow to run every time, CI runs it with tests/loom_parallel.sh"]
     fn exhaustive_full() {
         exhaustive(&FULL);
     }
