@@ -181,6 +181,10 @@ fn run_stress(work: &Path, test: Option<&str>) -> String {
     let log = work.join("log");
     // One file for both, so that stdout and stderr stay in order.
     let file = fs::File::create(&log).unwrap();
+    // The repo's own target directory (`CARGO_TARGET_TMPDIR` is inside it), to
+    // reuse the dependencies its builds already compiled. The copy's `mutant`
+    // feature (see `main`) keeps the copy's own builds apart from the crate's.
+    let target_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap();
     let mut command = Command::new("timeout");
     // `timeout` kills its whole process group, so Miri too, not just cargo.
     command.arg(TIMEOUT_SECS.to_string()).args([
@@ -197,7 +201,7 @@ fn run_stress(work: &Path, test: Option<&str>) -> String {
     }
     command
         .current_dir(work.join("crate"))
-        .env("CARGO_TARGET_DIR", work.join("target"))
+        .env("CARGO_TARGET_DIR", target_dir)
         .stdout(file.try_clone().unwrap())
         .stderr(file)
         .status()
@@ -359,6 +363,13 @@ fn main() -> ExitCode {
         fs::create_dir_all(copy.parent().unwrap()).unwrap();
         fs::copy(&file, &copy).unwrap();
     }
+    // A feature only the copy has, which gives its builds their own hashes in
+    // the shared target directory. Otherwise the last mutant's build, if a run
+    // stops before reverting it, would pass for the real crate's.
+    let manifest = crate_dir.join("Cargo.toml");
+    let features = "\n[features]\ndefault = [\"mutant\"]\nmutant = []\n";
+    let toml = fs::read_to_string(&manifest).unwrap() + features;
+    fs::write(&manifest, toml).unwrap();
 
     let mut failures = Vec::new();
     for mutant in MUTANTS {
