@@ -206,6 +206,30 @@ const MUTANTS: &[Mutant] = &[
         old: "self.epoch.store(old_epoch + 1, Ordering::Release);",
         new: "self.epoch.store(old_epoch + 1, Ordering::Relaxed);",
     },
+    // Invariants unsync documents beyond its atomics (see tests/README.md).
+    Mutant {
+        name: "unsync_reader_id_reused",
+        file: UNSYNC,
+        kill: Kill::Livelock,
+        old: "let id = self.next_id;",
+        new: "let id = (0..).find(|id| !self.by_id.contains_key(id)).unwrap();",
+    },
+    // A reader's epoch never drops below the one recorded at the swap, so the
+    // writer must wait exactly while they are equal.
+    Mutant {
+        name: "unsync_wait_too_short",
+        file: UNSYNC,
+        kill: Kill::Race,
+        old: "let keep = epoch <= *first_epoch_after_swap;",
+        new: "let keep = epoch < *first_epoch_after_swap;",
+    },
+    Mutant {
+        name: "unsync_wait_too_long",
+        file: UNSYNC,
+        kill: Kill::Livelock,
+        old: "let keep = epoch <= *first_epoch_after_swap;",
+        new: "let keep = epoch <= *first_epoch_after_swap + 1;",
+    },
 ];
 
 const ORDERINGS: [&str; 5] = ["SeqCst", "AcqRel", "Acquire", "Release", "Relaxed"];
