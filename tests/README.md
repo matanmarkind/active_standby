@@ -55,8 +55,14 @@ We apply explicit code changes to the repo in order to test loom. Why?
   mutate a table under a guard, a race. In every scope tried, loom reached the
   livelock first, so that is the failure these mutants must cause.
 
+1. Validating invariants: a few mutants, which the coverage check doesn't
+  require, break an invariant unsync documents beyond its atomics. It never
+  reuses a reader's id: a write could then wait forever on a new reader, a
+  livelock. And its writer waits on each guard held at the swap until it
+  drops, and no longer: shorter is a race, longer a livelock.
+
 1. Determining scopes: Which set of programs is sufficient? Our answer to that
-  is taken from the above point. Our minimal scope is the smallest one whose
+  is taken from the above points. Our minimal scope is the smallest one whose
   programs catch every mutant, which sets the fastest tier (see Test Tiers).
 
 ## Test Tiers
