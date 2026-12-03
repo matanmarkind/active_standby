@@ -13,6 +13,7 @@ use active_standby::UpdateTables;
 use loom::sync::Arc;
 use loom::thread;
 use proptest::prelude::*;
+use proptest::strategy::Union;
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::time::Duration;
@@ -420,24 +421,21 @@ fn fit_thread_limit(mut program: Program) -> Program {
     program
 }
 
-fn op() -> impl Strategy<Value = Op> {
-    prop_oneof![
-        4 => Just(Op::Read),
-        2 => Just(Op::Write),
-        2 => Just(Op::ReadAcrossSwap),
-        1 => Just(Op::Reclone),
-        1 => Just(Op::MoveHandle),
-    ]
-}
-
-fn program() -> impl Strategy<Value = Program> {
-    let main = prop::collection::vec(op(), 0..=LARGE_MAX_OPS_PER_THREAD);
-    let thread = prop::collection::vec(op(), 1..=LARGE_MAX_OPS_PER_THREAD);
+/// Programs on one of `primitives`, drawing each op by its weight in `ops`.
+fn program(
+    primitives: &'static [Primitive],
+    ops: &'static [(u32, Op)],
+) -> impl Strategy<Value = Program> {
+    let weighted: Vec<_> = ops.iter().map(|&(weight, op)| (weight, Just(op))).collect();
+    let op = Union::new_weighted(weighted);
+    let primitive = prop::sample::select(primitives);
+    let main = prop::collection::vec(op.clone(), 0..=LARGE_MAX_OPS_PER_THREAD);
+    let thread = prop::collection::vec(op, 1..=LARGE_MAX_OPS_PER_THREAD);
     let spawned = prop::collection::vec(thread, 1..LARGE_MAX_THREADS);
-    (main, spawned)
-        .prop_map(|(main, spawned)| {
+    (primitive, main, spawned)
+        .prop_map(|(primitive, main, spawned)| {
             fit_thread_limit(Program {
-                primitive: Primitive::Unsync,
+                primitive,
                 main,
                 spawned,
             })
@@ -465,6 +463,16 @@ fn config() -> ProptestConfig {
     config
 }
 
+fn check_large(program: &Program) {
+    let start = std::time::Instant::now();
+    check(program, LARGE_PREEMPTION_BOUND, Some(LARGE_MAX_DURATION));
+    assert!(
+        start.elapsed() < LARGE_MAX_DURATION,
+        "not complete at {LARGE_PREEMPTION_BOUND} preemptions in \
+         {LARGE_MAX_DURATION:?}, so the scope is too big"
+    );
+}
+
 mod sync {
     use super::*;
 
@@ -488,6 +496,10 @@ mod sync {
         preemption_bound: 2,
     };
 
+    const LARGE_PRIMITIVES: &[Primitive] =
+        &[Primitive::Sync(1), Primitive::Sync(2), Primitive::Sync(4)];
+    const LARGE_OPS: &[(u32, Op)] = &[(4, Op::Read), (2, Op::Write), (2, Op::ReadAcrossSwap)];
+
     #[test]
     fn exhaustive_fast() {
         exhaustive(&FAST, loom_coverage::SYNC);
@@ -497,6 +509,15 @@ mod sync {
     #[ignore = "too slow to run every time, CI runs it with tests/loom_parallel.sh"]
     fn exhaustive_full() {
         exhaustive(&FULL, loom_coverage::SYNC);
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+        #[test]
+        #[ignore = "a case can take minutes, the nightly workflow runs it"]
+        fn sampled_large(program in program(LARGE_PRIMITIVES, LARGE_OPS)) {
+            check_large(&program);
+        }
     }
 }
 
@@ -528,6 +549,15 @@ mod unsync {
         preemption_bound: 2,
     };
 
+    const LARGE_PRIMITIVES: &[Primitive] = &[Primitive::Unsync];
+    const LARGE_OPS: &[(u32, Op)] = &[
+        (4, Op::Read),
+        (2, Op::Write),
+        (2, Op::ReadAcrossSwap),
+        (1, Op::Reclone),
+        (1, Op::MoveHandle),
+    ];
+
     #[test]
     fn exhaustive_fast() {
         exhaustive(&FAST, loom_coverage::UNSYNC);
@@ -543,14 +573,8 @@ mod unsync {
         #![proptest_config(config())]
         #[test]
         #[ignore = "a case can take minutes, the nightly workflow runs it"]
-        fn sampled_large(program in program()) {
-            let start = std::time::Instant::now();
-            check(&program, LARGE_PREEMPTION_BOUND, Some(LARGE_MAX_DURATION));
-            assert!(
-                start.elapsed() < LARGE_MAX_DURATION,
-                "not complete at {LARGE_PREEMPTION_BOUND} preemptions in \
-                 {LARGE_MAX_DURATION:?}, so the scope is too big"
-            );
+        fn sampled_large(program in program(LARGE_PRIMITIVES, LARGE_OPS)) {
+            check_large(&program);
         }
     }
 }
