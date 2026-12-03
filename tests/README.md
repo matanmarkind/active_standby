@@ -64,9 +64,9 @@ There are 3 tiers of testing, named `<primitive>::<tier>`:
 - sampled_large - large programs with many preemptions. Each one can take
   a long time and there is a huge number of potential programs. This is
   run nightly. Run via
-  `PROPTEST_CASES=1 tests/loom_parallel.sh $(nproc) unsync::sampled_large`. If
-  it finds a bug, proptest shrinks the program; widen the exhaustive tiers to
-  cover it.
+  `PROPTEST_CASES=1 tests/loom_parallel.sh $(nproc) <primitive>::sampled_large`.
+  If it finds a bug, proptest shrinks the program; widen the exhaustive tiers
+  to cover it.
 
 ## Ops
 
