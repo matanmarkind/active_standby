@@ -18,38 +18,28 @@ echo_and_run cargo install --locked cargo-run-bin
 echo_and_run rustup component add --toolchain nightly rust-src miri clippy
 
 echo_and_run cargo clean
-
 echo_and_run cargo +nightly udeps --all-targets
 echo_and_run cargo update
 echo_and_run cargo outdated
 echo_and_run cargo audit
 echo_and_run cargo tree --duplicate
-
 echo_and_run cargo +nightly clippy --all-targets
 
 echo_and_run cargo clean
-
 echo_and_run cargo test --quiet
-
-echo_and_run RUSTFLAGS=\"--cfg loom\" cargo +nightly test --test loom \
-    --release --quiet
-
+echo_and_run cargo loom --quiet
 # Check that the loom models fail on known bugs, not just pass on the real code.
 echo_and_run cargo test --test loom_mutants
-
 # tsan requires all libraries to be built with instrumentation, including std,
 # not just the local crate.
 echo_and_run RUSTFLAGS=\"-Zsanitizer=thread -g\" cargo +nightly bench \
     -Z build-std --quiet --target x86_64-unknown-linux-gnu
-
 echo_and_run RUSTFLAGS=-Zsanitizer=thread RUSTDOCFLAGS=-Zsanitizer=thread \
     cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
-
 echo_and_run RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address \
     cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
 
 # Miri specifies the crate should be cleaned beforehand.
 echo_and_run cargo clean
 echo_and_run cargo +nightly miri test --quiet
-
 echo_and_run cargo bench --quiet
