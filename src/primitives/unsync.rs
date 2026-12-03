@@ -652,7 +652,7 @@ impl<T> Clone for AsLockHandle<T> {
     ///
     /// If the calling thread holds a read guard that a [`AsLockHandle::write`]
     /// in progress on another thread waits for, since this takes the lock that
-    /// `write` holds.
+    /// `write` holds. Debug builds panic instead.
     fn clone(&self) -> AsLockHandle<T> {
         let writer = Arc::clone(&self.writer);
         let reader = writer
