@@ -55,10 +55,10 @@ const TIMEOUT_SECS: u32 = 1200;
 const MUTANTS: &[Mutant] = &[
     // sync::AsLock
     Mutant {
-        name: "sync_reader_skips_recheck",
+        name: "sync_reader_fence_acqrel",
         file: SYNC,
-        old: "if self.active_table.0.load(Ordering::Acquire) == table_ptr {",
-        new: "if true || self.active_table.0.load(Ordering::Acquire) == table_ptr {",
+        old: "fence(Ordering::SeqCst);\n            if self.active_table",
+        new: "fence(Ordering::AcqRel);\n            if self.active_table",
     },
     Mutant {
         name: "sync_reload_relaxed",
@@ -67,10 +67,10 @@ const MUTANTS: &[Mutant] = &[
         new: "if self.active_table.0.load(Ordering::Relaxed) == table_ptr {",
     },
     Mutant {
-        name: "sync_writer_ignores_readers",
+        name: "sync_writer_fence_acqrel",
         file: SYNC,
-        old: "while shard.0.load(Ordering::Acquire) != 0 {",
-        new: "while false && shard.0.load(Ordering::Acquire) != 0 {",
+        old: "fence(Ordering::SeqCst);\n        for shard in",
+        new: "fence(Ordering::AcqRel);\n        for shard in",
     },
     Mutant {
         name: "sync_writer_loads_relaxed",
@@ -78,27 +78,14 @@ const MUTANTS: &[Mutant] = &[
         old: "while shard.0.load(Ordering::Acquire) != 0 {",
         new: "while shard.0.load(Ordering::Relaxed) != 0 {",
     },
-    // The writer must wait on every shard a reader may have announced on, or
-    // it mutates the table under a reader on a shard it skipped. The
-    // single-shard models can't see this, so it checks that some model puts a
-    // reader on another shard while the writer waits.
+    // The writer must wait on every shard, or it mutates the table under a
+    // reader on a shard it skipped. This checks that some program puts a guard
+    // on a shard other than the first while a write waits.
     Mutant {
         name: "sync_writer_checks_first_shard_only",
         file: SYNC,
         old: "for shard in &*standby.readers {",
         new: "for shard in standby.readers.iter().take(1) {",
-    },
-    Mutant {
-        name: "sync_reader_no_fence",
-        file: SYNC,
-        old: "fence(Ordering::SeqCst);\n            if self.active_table",
-        new: "if self.active_table",
-    },
-    Mutant {
-        name: "sync_writer_no_fence",
-        file: SYNC,
-        old: "fence(Ordering::SeqCst);\n        for shard in",
-        new: "for shard in",
     },
     Mutant {
         name: "sync_guard_drop_relaxed",
@@ -173,7 +160,7 @@ const MUTANTS: &[Mutant] = &[
 
 const ORDERINGS: [&str; 5] = ["SeqCst", "AcqRel", "Acquire", "Release", "Relaxed"];
 
-/// Each non-Relaxed ordering, with what a mutant in `UNSYNC` must weaken it to.
+/// Each non-Relaxed ordering, with what mutants must weaken it to.
 const STEPS: [(&str, &[&str]); 4] = [
     ("SeqCst", &["AcqRel"]),
     ("AcqRel", &["Acquire", "Release"]),
@@ -299,9 +286,8 @@ fn orderings(text: &str) -> Vec<(usize, &'static str, &'static [&'static str])> 
         .collect()
 }
 
-/// The non-Relaxed orderings in src/ that no mutant weakens (see
-/// tests/README.md). In `UNSYNC`, that takes a mutant weakening only it, to
-/// each of its `STEPS`.
+/// The non-Relaxed orderings in src/ that no mutant weakening only them
+/// weakens to each of their `STEPS` (see tests/README.md).
 fn uncovered(repo: &Path) -> Vec<String> {
     let count = |text: &str, ordering: &str| text.matches(&format!("Ordering::{ordering}")).count();
     // (file, offset) -> the orderings mutants weakened it to
@@ -320,7 +306,7 @@ fn uncovered(repo: &Path) -> Vec<String> {
             .iter()
             .map(|o| count(mutant.old, o).saturating_sub(count(mutant.new, o)))
             .sum();
-        if mutant.file == UNSYNC && fewer != 1 {
+        if fewer != 1 {
             continue; // it shows only that the orderings it weakens are needed together
         }
         for (offset, ordering, _) in orderings(mutant.old) {
@@ -352,12 +338,6 @@ fn uncovered(repo: &Path) -> Vec<String> {
             let line_no = src[..offset].matches('\n').count() + 1;
             let at = format!("{file}:{line_no}: {}", line.trim());
             let weakened_to = weakened.get(&(file, offset));
-            if file != UNSYNC {
-                if weakened_to.is_none() {
-                    missing.push(at);
-                }
-                continue;
-            }
             for step in steps {
                 if !weakened_to.is_some_and(|w| w.contains(step)) {
                     missing.push(format!("{at} (no mutant weakens it to {step})"));
