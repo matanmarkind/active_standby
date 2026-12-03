@@ -496,6 +496,9 @@ mod sync {
         preemption_bound: 2,
     };
 
+    const LARGE_PRIMITIVES: &[Primitive] = &[Primitive::Sync(1), Primitive::Sync(2)];
+    const LARGE_OPS: &[(u32, Op)] = &[(4, Op::Read), (2, Op::Write), (2, Op::ReadAcrossSwap)];
+
     #[test]
     fn exhaustive_fast() {
         exhaustive(&FAST, loom_coverage::SYNC);
@@ -505,6 +508,15 @@ mod sync {
     #[ignore = "too slow to run every time, CI runs it with tests/loom_parallel.sh"]
     fn exhaustive_full() {
         exhaustive(&FULL, loom_coverage::SYNC);
+    }
+
+    proptest! {
+        #![proptest_config(config())]
+        #[test]
+        #[ignore = "a case can take minutes, the nightly workflow runs it"]
+        fn sampled_large(program in program(LARGE_PRIMITIVES, LARGE_OPS)) {
+            check_large(&program);
+        }
     }
 }
 

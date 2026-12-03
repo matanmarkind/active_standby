@@ -1,6 +1,6 @@
 name: Loom nightly
 
-# `sampled_large` (tests/loom.rs), too slow to run on every push.
+# The `sampled_large` tests (tests/loom.rs), too slow to run on every push.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -11,19 +11,20 @@ env:
 
 jobs:
   sampled:
-    name: Sampled (${{ matrix.shard }})
+    name: Sampled (${{ matrix.test }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         # The free plan's 20 concurrent jobs, each running 4 cases, one per vCPU.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        test: [sync::sampled_large, unsync::sampled_large]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # A case explores for up to 2 hours, then a failing one shrinks for 10
     # minutes, whose last run can take another 2 hours.
     timeout-minutes: 270
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - run: tests/loom_parallel.sh 4 unsync::sampled_large
+      - run: tests/loom_parallel.sh 4 ${{ matrix.test }}
         env:
           PROPTEST_CASES: 1
