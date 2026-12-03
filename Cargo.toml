@@ -23,6 +23,13 @@ left-right = "0.11.8"
 # parallelism and HTML/plot output.
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 
+# Reruns the loom models once per mutant, so only on request:
+# `cargo test --test loom_mutants`.
+[[test]]
+name = "loom_mutants"
+harness = false
+test = false
+
 [[bench]]
 name = "bench"
 harness = false
