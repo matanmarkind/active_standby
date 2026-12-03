@@ -1,3 +1,5 @@
+#[cfg(loom)]
+use crate::loom_coverage;
 use crate::types::*;
 use std::fmt;
 use std::marker::PhantomData;
@@ -366,6 +368,8 @@ impl<T> AsLock<T> {
             // counter: a writer whose load sees our decrement still
             // synchronizes with theirs.
             counter.fetch_sub(1, Ordering::Relaxed);
+            #[cfg(loom)]
+            loom_coverage::hit(loom_coverage::Event::ReadRetried);
             spin_loop();
         }
     }
@@ -466,6 +470,8 @@ impl<T> AsLock<T> {
             // writer sleep through the others clearing.
             let mut backoff = Backoff::new();
             while shard.0.load(Ordering::Acquire) != 0 {
+                #[cfg(loom)]
+                loom_coverage::hit(loom_coverage::Event::WriteWaitedOnShard);
                 backoff.snooze();
             }
         }

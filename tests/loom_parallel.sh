@@ -1,10 +1,10 @@
 #! /bin/bash
 
-# Runs <copies> copies of a test in `unsync_generated` (tests/loom.rs), ignored
-# or not, printing the output of any that fail.
+# Runs <copies> copies of a test in tests/loom.rs, ignored or not, printing the
+# output of any that fail.
 #
-#     $ tests/loom_parallel.sh 4 exhaustive_full
-#     $ PROPTEST_CASES=1 tests/loom_parallel.sh 4 sampled_large
+#     $ tests/loom_parallel.sh 4 sync::exhaustive_full
+#     $ PROPTEST_CASES=1 tests/loom_parallel.sh 4 unsync::sampled_large
 #
 # Each copy gets LOOM_EXHAUSTIVE_SHARD=<i>/<copies>, so the copies of an
 # exhaustive test split its programs between them. Other tests ignore it, so
@@ -14,7 +14,7 @@ set -uo pipefail
 
 [[ $# -eq 2 && $1 =~ ^[1-9][0-9]*$ ]] || { echo "usage: $0 <copies> <test>"; exit 1; }
 copies=$1
-test=unsync_generated::$2
+test=$2
 
 export RUSTFLAGS="--cfg loom"
 bin=$(cargo +nightly test --test loom --release --no-run --message-format=json-render-diagnostics |

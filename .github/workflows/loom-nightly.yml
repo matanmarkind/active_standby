@@ -24,6 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - run: tests/loom_parallel.sh 4 sampled_large
+      - run: tests/loom_parallel.sh 4 unsync::sampled_large
         env:
           PROPTEST_CASES: 1

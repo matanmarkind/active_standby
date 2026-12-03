@@ -52,22 +52,52 @@ We apply explicit code changes to the repo in order to test loom. Why?
 
 ## Test Tiers
 
-There are 3 tiers of testing:
+There are 3 tiers of testing, named `<primitive>::<tier>`:
 
 - exhaustive_fast - the smallest scope needed to catch all mutants. Run via
   `cargo loom`.
 
 - exhaustive_full - expands the scope in each dimension: preemptions, threads,
-  ops. Run in CI. Run via `tests/loom_parallel.sh $(nproc) exhaustive_full`.
+  ops, shards. Run in CI. Run via
+  `tests/loom_parallel.sh $(nproc) <primitive>::exhaustive_full`.
 
 - sampled_large - large programs with many preemptions. Each one can take
   a long time and there is a huge number of potential programs. This is
   run nightly. Run via
-  `PROPTEST_CASES=1 tests/loom_parallel.sh $(nproc) sampled_large`. If it
-  finds a bug, proptest shrinks the program; widen the exhaustive tiers to
+  `PROPTEST_CASES=1 tests/loom_parallel.sh $(nproc) unsync::sampled_large`. If
+  it finds a bug, proptest shrinks the program; widen the exhaustive tiers to
   cover it.
 
-## Unsync Ops
+## Ops
+
+The set of ops and their semantics were selected based on the traits in
+`tests/send_sync.rs`. So if those change (e.g. guards become `Send`) we would need to
+update how the tests work.
+
+A program may use the lock in any way safe Rust allows, except waiting on a
+guard only the waiting thread could drop, which deadlocks by design (see the
+`# Deadlocks` docs). So a thread's guard never outlives its op, and any
+failure is a bug in the lock. Sharing a `&guard` with scoped threads adds no
+race, since the scope ends before the guard drops.
+
+The ops must race each piece of shared state against every other access to it,
+with each side on any thread the API lets it run on (see `Why these ops` for
+each primitive).
+
+Most bugs need a write to wait on a guard on the standby table. A `Read`
+leaves its guard there only if a swap lands inside it, and then it takes
+another write to wait on it. `ReadAcrossSwap` swaps with its guard held, so
+the next write waits on it.
+
+The rest of the API adds no new race: a write guard's other uses run under the
+writer lock, and a panicking update poisons the lock before any swap (the unit
+tests cover it).
+
+The generator is narrower than real code where that loses nothing. Handles are
+cloned on main before the threads start. Programs with nothing to race, no
+write or only one thread doing anything, are left out.
+
+### Unsync Ops
 
 Each thread owns one handle and does a list of:
 
@@ -78,19 +108,7 @@ Each thread owns one handle and does a list of:
 - `ReadAcrossSwap`: take a guard while holding a write guard, add one, drop
   the write guard, then the guard.
 
-The set of ops and their semantics were selected based on the traits in
-`tests/send_sync.rs`. So if those change (e.g. guards become `Send`) we would need to
-update how the tests work.
-
-A program may use the lock in any way safe Rust allows, except waiting on a
-guard only the waiting thread could drop, which deadlocks by design (see
-`write` and `clone`). So a thread's guard never outlives its op, and any
-failure is a bug in the lock.
-
-### Why these ops
-
-The ops must race each piece of shared state against every other access to it,
-with each side on any thread the API lets it run on:
+#### Why these ops
 
 | Shared state | Touched by | Raced by |
 |---|---|---|
@@ -100,19 +118,31 @@ with each side on any thread the API lets it run on:
 | The writer's state | `write`, a write guard's drop, `clone` | `Write` against `Write` or `Reclone` |
 | The tables | read guards; the write guard | `Read` and `Write`, through `TrackedCell` |
 
-Most bugs need a write to wait on a guard on the standby table. A `Read`
-leaves its guard there only if a swap lands inside it, and then it takes
-another write to wait on it. `ReadAcrossSwap` swaps with its guard held, so
-the next write waits on it.
+`Debug` does what `clone` and `Read` do, and clones after the threads start
+are `Reclone`s.
 
-The rest of the API adds no new race: a write guard's other uses run under the
-writer lock, `Debug` does what `clone` and `Read` do, and a panicking update
-poisons the lock before any swap (the unit tests cover it).
+### Sync Ops
 
-The generator is narrower than real code where that loses nothing. Handles are
-cloned on main before the threads start, since later clones are `Reclone`s.
-Programs with nothing to race, no write or only one thread doing anything, are
-left out.
+Each thread holds an `Arc` of the lock and does a list of `Read`, `Write` and
+`ReadAcrossSwap`, as for unsync.
+
+The lock's only per-thread state is the shard a thread reads on. Under loom,
+`thread_index` (`src/types.rs`) hands out indices in the order threads first
+read, so with 2 shards the second thread to read counts on the other one, and
+with more threads than shards some share a count.
+
+#### Why these ops
+
+| Shared state | Touched by | Raced by |
+|---|---|---|
+| A shard's reader count | reads on the threads that use it, including those that back out; their guards' drops; the writer's wait | `Read` against another thread's `Write`, and against a `Read` on the same shard |
+| The active table pointer | reads; the writer's swap | `Read` against another thread's `Write` |
+| The writer's state | `write`, a write guard's drop | `Write` against `Write` |
+| The tables | read guards; the write guard | `Read` and `Write`, through `TrackedCell` |
+
+Cloning the `Arc` touches no lock state, moving it to a new thread is just
+another thread, `num_shards` reads only what construction set, and `Debug`
+and `compare_tables` do what `Write` and `Read` do.
 
 ## Updating Primitives
 

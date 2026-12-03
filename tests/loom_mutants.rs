@@ -29,8 +29,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 struct Mutant {
-    /// Only the models whose names contain its prefix (sync_ or unsync_) run,
-    /// so that unsync mutants skip the slower sync models.
+    /// The part before the first `_` (sync or unsync) picks the
+    /// `exhaustive_fast` that must kill it.
     name: &'static str,
     file: &'static str,
     old: &'static str,
@@ -78,10 +78,9 @@ const MUTANTS: &[Mutant] = &[
         old: "while shard.0.load(Ordering::Acquire) != 0 {",
         new: "while shard.0.load(Ordering::Relaxed) != 0 {",
     },
-    // The writer must wait on every shard a reader may have announced on, or
-    // it mutates the table under a reader on a shard it skipped. The
-    // single-shard models can't see this, so it checks that some model puts a
-    // reader on another shard while the writer waits.
+    // The writer must wait on every shard, or it mutates the table under a
+    // reader on a shard it skipped. This checks that some program puts a guard
+    // on a shard other than the first while a write waits.
     Mutant {
         name: "sync_writer_checks_first_shard_only",
         file: SYNC,
@@ -181,12 +180,12 @@ const STEPS: [(&str, &[&str]); 4] = [
     ("Release", &["Relaxed"]),
 ];
 
-/// The output of the loom models whose names contain `prefix`.
-fn run_models(work: &Path, prefix: &str) -> String {
+/// The output of `<primitive>::exhaustive_fast`.
+fn run_models(work: &Path, primitive: &str) -> String {
     let log = work.join("log");
     // One file for both, so that stdout and stderr stay in order.
     let file = fs::File::create(&log).unwrap();
-    let filter = format!("{prefix}_");
+    let test = format!("{primitive}::exhaustive_fast");
     // `timeout` kills its whole process group, so the test binary too, not
     // just cargo.
     Command::new("timeout")
@@ -199,7 +198,8 @@ fn run_models(work: &Path, prefix: &str) -> String {
             "loom",
             "--release",
             "--",
-            &filter,
+            "--exact",
+            &test,
         ])
         .current_dir(work.join("crate"))
         .env("RUSTFLAGS", "--cfg loom")
@@ -278,8 +278,8 @@ fn check(work: &Path, mutant: &Mutant) -> Option<&'static str> {
         return Some("broken");
     }
     fs::write(&path, src.replacen(mutant.old, mutant.new, 1)).unwrap();
-    let prefix = mutant.name.split('_').next().unwrap();
-    let log = run_models(work, prefix);
+    let primitive = mutant.name.split('_').next().unwrap();
+    let log = run_models(work, primitive);
     fs::write(&path, &src).unwrap();
     verdict(mutant.name, &log)
 }
