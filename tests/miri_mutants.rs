@@ -4,8 +4,8 @@
 //! See "Mutations" under "Miri" in tests/README.md for why.
 //!
 //! Works on a copy of the crate under `CARGO_TARGET_TMPDIR`, as
-//! tests/loom_mutants.rs does. Runs Miri's default seed, which each mutant
-//! fails on.
+//! tests/loom_mutants.rs does. Runs Miri in release, as CI does, on its default
+//! seed, which each mutant fails on.
 //!
 //! Each edit is an exact text replacement that must match once. If the code it
 //! targets changes, the mutant reports BROKEN instead of passing silently:
@@ -183,9 +183,15 @@ fn run_stress(work: &Path, test: Option<&str>) -> String {
     let file = fs::File::create(&log).unwrap();
     let mut command = Command::new("timeout");
     // `timeout` kills its whole process group, so Miri too, not just cargo.
-    command
-        .arg(TIMEOUT_SECS.to_string())
-        .args(["cargo", "+nightly", "miri", "test", "--test", "stress"]);
+    command.arg(TIMEOUT_SECS.to_string()).args([
+        "cargo",
+        "+nightly",
+        "miri",
+        "test",
+        "--release",
+        "--test",
+        "stress",
+    ]);
     if let Some(test) = test {
         command.args(["--", "--exact", test]);
     }

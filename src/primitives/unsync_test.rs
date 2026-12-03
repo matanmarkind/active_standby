@@ -1,5 +1,4 @@
 use super::*;
-use std::thread;
 
 struct PushVec<T> {
     value: T,
@@ -83,10 +82,10 @@ fn waiting_for_a_write_that_waits_on_this_thread_panics() {
     let rg = table.read();
     // Swaps the tables, leaving `rg` on the standby table.
     drop(table.write());
-    thread::scope(|s| {
+    std::thread::scope(|s| {
         s.spawn(move || drop(writer.write()));
         while !table.reader.readers.lock().writer_waiting {
-            thread::yield_now();
+            std::thread::yield_now();
         }
         assert_eq!(panic_message(|| drop(table.clone())), STALE_READ_GUARD);
         drop(rg);

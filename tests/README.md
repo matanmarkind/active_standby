@@ -172,7 +172,9 @@ Rust's aliasing rules: that nothing still holds a reference to a table, or a
 schedules a run takes, which rarely overlap two threads where a bug needs them
 to. `tests/stress.rs` makes such overlaps common by looping threads over the
 ops above on one lock. CI runs it under Miri, over many seeds, each of which
-must take every path `coverage` counts, and under the sanitizers.
+must take every path `coverage` counts, and under the sanitizers. Miri runs in
+release too, leaving out debug builds' deadlock detection, which is safe Rust
+and so gives Miri nothing to find, and halving its time.
 
 ## Mutations
 
