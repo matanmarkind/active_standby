@@ -27,8 +27,7 @@ echo_and_run cargo +nightly clippy --all-targets
 
 echo_and_run cargo clean
 echo_and_run cargo test --quiet
-# On nightly, as the mutants' runs are, so that they reuse this build.
-echo_and_run cargo +nightly loom --quiet
+echo_and_run cargo loom --quiet
 # Check that the loom models fail on known bugs, not just pass on the real code.
 echo_and_run cargo test --test loom_mutants
 # The sanitizers need std instrumented too, hence -Z build-std and an explicit
