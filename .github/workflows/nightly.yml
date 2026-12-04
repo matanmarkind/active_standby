@@ -1,6 +1,8 @@
-name: Loom nightly
+name: Nightly
 
-# The `sampled_large` tests (tests/loom.rs), too slow to run on every push.
+# CI, so that a new toolchain or RustSec advisory that breaks it shows up
+# without a push, then the `sampled_large` tests (tests/loom.rs), too slow for
+# every push.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -10,8 +12,13 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   sampled:
     name: Sampled (${{ matrix.primitive }}, ${{ matrix.shard }})
+    # After CI, whose jobs would otherwise queue behind these for hours.
+    needs: ci
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
