@@ -69,20 +69,24 @@ const MUTANTS: &[Mutant] = &[
         file: TYPES,
         edits: &[
             (
-                "    data: std::ptr::NonNull<T>,\n    _data: std::marker::PhantomData<&'a T>,",
-                "    data: &'a T,",
+                "    data: std::ptr::NonNull<T>,\n    // `None` after `end`",
+                "    data: &'a T,\n    // `None` after `end`",
             ),
             (
                 "        TrackedRef {\n\
-                 \x20           data: std::ptr::NonNull::from(&self.data).cast(),\n\
-                 \x20           _data: std::marker::PhantomData,",
-                "        TrackedRef {\n            data: unsafe { &*self.data.get() },",
+                 \x20           #[cfg(not(loom))]\n\
+                 \x20           data: std::ptr::NonNull::from(&self.data).cast(),",
+                "        TrackedRef {\n\
+                 \x20           #[cfg(not(loom))]\n\
+                 \x20           data: unsafe { &*self.data.get() },",
             ),
             (
                 "// writes until `end`, after which the guards no longer deref this.\n\
-                 \x20       unsafe { self.data.as_ref() }",
+                 \x20       #[cfg(not(loom))]\n\
+                 \x20       let data = unsafe { self.data.as_ref() };",
                 "// writes until `end`, after which the guards no longer deref this.\n\
-                 \x20       self.data",
+                 \x20       #[cfg(not(loom))]\n\
+                 \x20       let data = self.data;",
             ),
         ],
     },
@@ -91,22 +95,29 @@ const MUTANTS: &[Mutant] = &[
         file: TYPES,
         edits: &[
             (
-                "    data: std::ptr::NonNull<T>,\n    _data: std::marker::PhantomData<&'a mut T>,",
-                "    data: &'a mut T,",
+                "    data: std::ptr::NonNull<T>,\n    #[cfg(loom)]\n    data: Option<loom::cell::MutPtr<T>>,",
+                "    data: &'a mut T,\n    #[cfg(loom)]\n    data: Option<loom::cell::MutPtr<T>>,",
             ),
             (
                 "        TrackedMut {\n\
-                 \x20           data: std::ptr::NonNull::from(&self.data).cast(),\n\
-                 \x20           _data: std::marker::PhantomData,",
-                "        TrackedMut {\n            data: unsafe { &mut *self.data.get() },",
+                 \x20           #[cfg(not(loom))]\n\
+                 \x20           data: std::ptr::NonNull::from(&self.data).cast(),",
+                "        TrackedMut {\n\
+                 \x20           #[cfg(not(loom))]\n\
+                 \x20           data: unsafe { &mut *self.data.get() },",
             ),
             (
                 "// other access until `end`, after which the guards no longer deref this.\n\
-                 \x20       unsafe { self.data.as_ref() }",
+                 \x20       #[cfg(not(loom))]\n\
+                 \x20       let data = unsafe { self.data.as_ref() };",
                 "// other access until `end`, after which the guards no longer deref this.\n\
-                 \x20       self.data",
+                 \x20       #[cfg(not(loom))]\n\
+                 \x20       let data = &*self.data;",
             ),
-            ("        unsafe { self.data.as_mut() }", "        self.data"),
+            (
+                "        let data = unsafe { self.data.as_mut() };",
+                "        let data = &mut *self.data;",
+            ),
         ],
     },
     Mutant {
