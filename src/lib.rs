@@ -41,104 +41,35 @@
 //!    will drop.
 //!
 //! ### Example
-//! Example of the 3 usage patterns: build your own wrapper, use prebuilt
-//! collections, and use the primitives. Each of these can also be done with
-//! unsync.
+//!
 //! ```rust
-//! use std::thread::sleep;
-//! use std::time::Duration;
+//! use active_standby::sync::AsLock;
 //! use std::sync::Arc;
+//! use std::thread;
 //!
-//! // Create wrapper class so that users can interact with the active_standby
-//! // struct via a RwLock-like interface. See the implementation of the
-//! // collections for more examples.
-//! mod wrapper {
-//!     use active_standby::UpdateTables;
+//! // If the entries in your table are large, you may want to hold only 1 copy
+//! // shared by both tables. This is safe so long as you never mutate the
+//! // shared data; only remove and replace it in the table.
+//! let table = Arc::new(AsLock::new(vec![Arc::new(1)]));
+//! let table2 = Arc::clone(&table);
 //!
-//!     active_standby::generate_sync_aslock!(i32);
-//!
-//!     struct AddOne {}
-//!
-//!     impl<'a> UpdateTables<'a, i32, ()> for AddOne {
-//!         fn apply_first(&mut self, table: &'a mut i32) {
-//!             *table = *table + 1;
-//!         }
-//!         fn apply_second(mut self, table: &mut i32) {
-//!             self.apply_first(table);
-//!         }
+//! let reader = thread::spawn(move || {
+//!     while *table2.read()[0] != 2 {
+//!         thread::yield_now();
 //!     }
+//! });
 //!
-//!     // Client's must implement the mutable interface that they want to
-//!     // offer users. Non mutable functions are automatic via Deref.
-//!     impl<'w> AsLockWriteGuard<'w> {
-//!         pub fn add_one(&mut self) {
-//!             self.guard.update_tables(AddOne {})
-//!         }
-//!     }
-//! }
-//!
-//! pub fn run_wrapper() {
-//!     let table = Arc::new(wrapper::AsLock::new(0));
-//!     let table2 = Arc::clone(&table);
-//!
-//!     let handle = std::thread::spawn(move || {
-//!         while *table2.read() != 1 {
-//!             sleep(Duration::from_micros(100));
-//!         }
-//!     });
-//!
-//!     table.write().add_one();
-//!     handle.join();
-//! }
-//!
-//! // Use a premade collection which wraps `AsLock<Vec<T>>`, to provide an
-//! // interface akin to `RwLock<Vec<T>>`.
-//! pub fn run_collection() {
-//!     use active_standby::sync::collections::AsVec;
-//!
-//!     let table = Arc::new(AsVec::default());
-//!     let table2 = Arc::clone(&table);
-//!
-//!     let handle = std::thread::spawn(move || {
-//!         while *table2.read() != vec![1] {
-//!             sleep(Duration::from_micros(100));
-//!         }
-//!     });
-//!
-//!     table.write().push(1);
-//!     handle.join();
-//! }
-//!
-//! // Use the raw AsLock interface to update the underlying data.
-//! pub fn run_primitive() {
-//!     use active_standby::sync::AsLock;
-//!
-//!     // If the entries in your table are large, you may want to hold only
-//!     // 1 copy shared by both tables. This is safe so long as you never
-//!     // mutate the shared data; only remove and replace it in the table.
-//!     let table = Arc::new(AsLock::new(vec![Arc::new(1)]));
-//!     let table2 = Arc::clone(&table);
-//!
-//!     let handle = std::thread::spawn(move || {
-//!         while *table2.read() != vec![Arc::new(2)] {
-//!             sleep(Duration::from_micros(100));
-//!         }
-//!     });
-//!
-//!     table.write().update_tables_closure(|table| {
-//!         // Update the entry in the table, not the shared value behind the
-//!         // Arc.
-//!         table[0] = Arc::new(2);
-//!     });
-//!     handle.join();
-//! }
-//!
-//! fn main() {
-//!     run_wrapper();
-//!     run_collection();
-//!     run_primitive();
-//! }
+//! let two = Arc::new(2);
+//! table.write().update_tables_closure(move |table| {
+//!     // Update the entry in the table, not the shared value behind the Arc.
+//!     table[0] = Arc::clone(&two);
+//! });
+//! reader.join().unwrap();
 //! ```
+//!
+//! For unsync, see the example on [`unsync::AsLockHandle`]. For collections,
+//! see [`sync::collections`] and [`unsync::collections`], and to build your own,
+//! [`generate_sync_aslock!`] and [`generate_unsync_aslockhandle!`].
 //!
 //! ## Testing code that uses `active_standby`
 //!
@@ -182,6 +113,25 @@ pub mod unsync {
     /// model. This allows for the API to match `RwLock<T>` while under the hood
     /// the active standby model works its magic. `AsLockReadGuard` is generic
     /// since only writes require a special API for `active_standby`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use active_standby::unsync::collections::AsVecHandle;
+    /// use std::thread;
+    ///
+    /// let table = AsVecHandle::default();
+    /// let table2 = table.clone();
+    ///
+    /// let reader = thread::spawn(move || {
+    ///     while *table2.read() != vec![1] {
+    ///         thread::yield_now();
+    ///     }
+    /// });
+    ///
+    /// table.write().push(1);
+    /// reader.join().unwrap();
+    /// ```
     pub mod collections {
         // Inline the re-export to make rustdocs more readable.
         #[doc(inline)]
@@ -285,6 +235,26 @@ pub mod sync {
     /// model. This allows for the API to match `RwLock<T>` while under the hood
     /// the active standby model works its magic. `AsLockReadGuard` is generic
     /// since only writes require a special API for `active_standby`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use active_standby::sync::collections::AsVec;
+    /// use std::sync::Arc;
+    /// use std::thread;
+    ///
+    /// let table = Arc::new(AsVec::default());
+    /// let table2 = Arc::clone(&table);
+    ///
+    /// let reader = thread::spawn(move || {
+    ///     while *table2.read() != vec![1] {
+    ///         thread::yield_now();
+    ///     }
+    /// });
+    ///
+    /// table.write().push(1);
+    /// reader.join().unwrap();
+    /// ```
     pub mod collections {
         // Inline the re-export to make rustdocs more readable.
         #[doc(inline)]

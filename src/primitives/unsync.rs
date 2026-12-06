@@ -210,6 +210,25 @@ type BlockingReaders = std::collections::HashMap<
 /// threads/tasks. Rather think of it as closer to a parallel of `Arc<RwLock>`
 /// than a plain `RwLock`. Meaning that each thread/task should get its own
 /// `AsLockHandle` (via clone).
+///
+/// # Example
+///
+/// ```
+/// use active_standby::unsync::AsLockHandle;
+/// use std::thread;
+///
+/// let handle = AsLockHandle::new(vec![1]);
+/// let handle2 = handle.clone();
+///
+/// let reader = thread::spawn(move || {
+///     while *handle2.read() != vec![1, 2] {
+///         thread::yield_now();
+///     }
+/// });
+///
+/// handle.write().update_tables_closure(|table| table.push(2));
+/// reader.join().unwrap();
+/// ```
 pub struct AsLockHandle<T> {
     writer: Arc<Mutex<Writer<T>>>,
     reader: Reader<T>,

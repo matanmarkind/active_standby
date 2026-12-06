@@ -23,6 +23,25 @@
 // TODO: Is there some way to get all of the mutable methods of Table and
 // automatically generate `UpdateTables` wrappers for them?
 /// Generates an `unsync::AsLockHandle` for the type passed in.
+///
+/// # Example
+///
+/// ```
+/// mod counter {
+///     active_standby::generate_unsync_aslockhandle!(i32);
+///
+///     // The mutable interface to offer users. Reads come through `Deref`.
+///     impl<'w> AsLockWriteGuard<'w> {
+///         pub fn add_one(&mut self) {
+///             self.guard.update_tables_closure(|table| *table += 1);
+///         }
+///     }
+/// }
+///
+/// let handle = counter::AsLockHandle::new(0);
+/// handle.write().add_one();
+/// assert_eq!(*handle.read(), 1);
+/// ```
 #[macro_export]
 macro_rules! generate_unsync_aslockhandle {
     ( $Table:ident
@@ -175,6 +194,25 @@ macro_rules! generate_lockless_aslockhandle {
 /// `use` statement in the module.
 ///
 /// Generates a `sync::AsLock` for the type passed in.
+///
+/// # Example
+///
+/// ```
+/// mod counter {
+///     active_standby::generate_sync_aslock!(i32);
+///
+///     // The mutable interface to offer users. Reads come through `Deref`.
+///     impl<'w> AsLockWriteGuard<'w> {
+///         pub fn add_one(&mut self) {
+///             self.guard.update_tables_closure(|table| *table += 1);
+///         }
+///     }
+/// }
+///
+/// let table = counter::AsLock::new(0);
+/// table.write().add_one();
+/// assert_eq!(*table.read(), 1);
+/// ```
 #[macro_export]
 macro_rules! generate_sync_aslock {
     ( $Table:ident
