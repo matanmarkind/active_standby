@@ -293,7 +293,7 @@ fn stress<H: Handle>(handle: &H) {
 fn sync() {
     // Fewer shards than threads, so that reads race both on one shard and
     // across shards.
-    let lock = active_standby::sync::AsLock::with_shards(0, 2);
+    let lock = active_standby::sync::AsLock::with_shards(0, THREADS / 2);
     stress(&Arc::new(lock));
 }
 
