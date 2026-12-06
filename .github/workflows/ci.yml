@@ -101,9 +101,12 @@ jobs:
       # Reuses the dependencies the step above built for Miri.
       - run: cargo +nightly test --test miri_mutants
 
+  # The sanitizers run on ARM, whose weaker memory model reorders accesses x86
+  # keeps in order, so a too-weak ordering can corrupt a table there for ASan or
+  # the stress tests' checks to catch. nightly.yml runs them on x86.
   asan:
     name: AddressSanitizer
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
       # The sanitizer needs std instrumented too, hence -Z build-std and an
@@ -116,11 +119,11 @@ jobs:
         with:
           components: rust-src
       - uses: Swatinem/rust-cache@v2
-      - run: cargo +nightly test --release -Z build-std --target x86_64-unknown-linux-gnu
+      - run: cargo +nightly test --release -Z build-std --target aarch64-unknown-linux-gnu
 
   tsan:
     name: ThreadSanitizer
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
       RUSTFLAGS: -Zsanitizer=thread
@@ -131,7 +134,7 @@ jobs:
         with:
           components: rust-src
       - uses: Swatinem/rust-cache@v2
-      - run: cargo +nightly test --release -Z build-std --target x86_64-unknown-linux-gnu
+      - run: cargo +nightly test --release -Z build-std --target aarch64-unknown-linux-gnu
 
   audit:
     name: Security audit
