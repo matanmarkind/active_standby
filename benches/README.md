@@ -3,13 +3,13 @@
 Run with `cargo bench`.
 
 Results from a 16-core x86_64 machine. Each cell is the range of criterion's
-estimates over 4 runs (see `records/bench-3_0_0.txt` for every run), to show
+estimates over 4 runs (see `records/bench-*.txt` for every run), to show
 how noisy this machine is: often 10-30% between runs, and
-far more with 14 readers, so only large differences are meaningful. Each
-benchmark times only the lock: taking and dropping a guard (including any wait
-for it), and for writes a tiny update. [`left-right`](https://crates.io/crates/left-right)
-is included as a crate with the same objectives, which offers `!Sync` read
-handles.
+far more with 14 readers, so only large differences and trends are meaningful.
+Each benchmark times only the lock: taking and dropping a guard (including any
+wait for it), and for writes a tiny update.
+[`left-right`](https://crates.io/crates/left-right) is included as a crate with
+the same objectives, which offers `!Sync` read handles.
 
 `rguard_uncontended/*`: a read with no other threads using the lock, the
 baseline cost of a read:
