@@ -11,6 +11,10 @@ on:
 
 jobs:
   bench:
+    # To push the charts' data to gh-pages.
+    permissions:
+      contents: write
+      deployments: write
     runs-on: blacksmith-16vcpu-ubuntu-2404-arm
     timeout-minutes: 60
     steps:
@@ -28,3 +32,18 @@ jobs:
         with:
           name: bench
           path: bench.txt
+      # Charts main's runs on the repo's GitHub Pages site, under dev/bench.
+      - if: github.ref == 'refs/heads/main'
+        run: |
+          awk 'BEGIN { ns["ps"] = 0.001; ns["ns"] = 1; ns["µs"] = 1000; ns["ms"] = 1000000; printf "[" }
+               !/^#/ && !($6 in ns) { print "unknown unit: " $6 > "/dev/stderr"; exit 1 }
+               !/^#/ { printf "%s{\"name\": \"%s\", \"unit\": \"ns\", \"value\": %g}", sep, $1, $5 * ns[$6]; sep = ", " }
+               END { print "]" }' bench.txt > bench.json
+      - if: github.ref == 'refs/heads/main'
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          tool: customSmallerIsBetter
+          output-file-path: bench.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          max-items-in-chart: 52
