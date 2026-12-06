@@ -33,9 +33,9 @@ echo_and_run cargo test --test loom_mutants
 # The sanitizers need std instrumented too, hence -Z build-std and an explicit
 # --target.
 echo_and_run RUSTFLAGS=-Zsanitizer=thread RUSTDOCFLAGS=-Zsanitizer=thread \
-    cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
+    cargo +nightly test --release -Z build-std --target x86_64-unknown-linux-gnu
 echo_and_run RUSTFLAGS=-Zsanitizer=address RUSTDOCFLAGS=-Zsanitizer=address \
-    cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
+    cargo +nightly test --release -Z build-std --target x86_64-unknown-linux-gnu
 
 # Miri specifies the crate should be cleaned beforehand.
 echo_and_run cargo clean

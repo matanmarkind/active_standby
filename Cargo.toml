@@ -41,6 +41,11 @@ test = false
 name = "bench"
 harness = false
 
+# Line numbers in the release runs' backtraces and sanitizer reports. Doesn't
+# change the generated code, and dependents' builds use their own profile.
+[profile.release]
+debug = "line-tables-only"
+
 [target.'cfg(loom)'.dependencies]
 loom = "0.7.3"
 
