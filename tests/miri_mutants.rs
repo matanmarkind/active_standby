@@ -3,6 +3,9 @@
 //! pointer or an `UnsafeCell`, and Miri must then report Undefined Behavior.
 //! See "Mutations" under "Miri" in tests/README.md for why.
 //!
+//! It also fails if a raw pointer or `UnsafeCell` field in src/ has no mutant
+//! (`FIELD_TYPES`).
+//!
 //! Works on a copy of the crate under `CARGO_TARGET_TMPDIR`, as
 //! tests/loom_mutants.rs does. Runs Miri in release, as CI does, on its default
 //! seed, which each mutant fails on.
