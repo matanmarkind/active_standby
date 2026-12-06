@@ -100,58 +100,29 @@ For unsync, see the example on `unsync::AsLockHandle`. For collections, see
 
 ## Testing code that uses active_standby
 
-### Debug builds
-
 Debug builds panic, instead of deadlocking, when a thread would wait on a read
-guard only it could drop (see the `# Deadlocks` docs of `sync::AsLock::write`,
-`unsync::AsLockHandle::write` and `AsLockHandle`'s `clone`). So running your
-own tests in debug turns these deadlocks into panics at the call that would
-hang. Locking a lock whose write guard the thread already holds panics in
-every build.
+guard only it could drop, so run your own tests in debug too (see the
+`# Deadlocks` docs of `sync::AsLock::write`, `unsync::AsLockHandle::write` and
+`AsLockHandle`'s `clone`). Locking a lock whose write guard the thread already
+holds panics in every build.
 
-### Loom
-
-Build your [loom](https://crates.io/crates/loom) tests with `--cfg loom`
-(e.g. `RUSTFLAGS="--cfg loom" cargo test --release`), and active_standby
-builds on loom's atomics, `Arc`, mutexes and thread locals, and tracks every
-access to its two tables, so in that build, use it only inside `loom::model`.
-A loom model of your code then also explores active_standby's own
-synchronization, and loom reports a race if a reader and the writer could use
-the same table at once. Depend on loom 0.7, the version active_standby uses,
-so that both share one loom. Under loom, a thread blocked on the write lock
-doesn't notice that the lock's holder waits on its read guard.
+Built with `--cfg loom`, active_standby is instrumented for
+[loom](https://crates.io/crates/loom), so a loom model of your code also
+explores active_standby's own synchronization. In that build, use it only
+inside `loom::model`, and depend on loom 0.7, the version active_standby uses,
+so that both share one loom.
 
 ## How active_standby is tested
 
 There are a number of tests that come with active_standby (see
-tests/tests_script.sh for examples):
+`tests/tests_script.sh` for examples). The primary correctness testing for
+this crate is described in detail in `tests/README.md`.
 
-[unittests](https://doc.rust-lang.org/book/ch11-01-writing-tests.html)
-
-[benchmarks](https://crates.io/crates/criterion)
-
-[loom](https://crates.io/crates/loom)
-
-[LLVM Sanitizers](https://doc.rust-lang.org/beta/unstable-book/compiler-flags/sanitizer.html)
-
-[Miri](https://github.com/rust-lang/miri)
-
-### Loom models
-
-[loom](https://crates.io/crates/loom) is the primary way to validate the
-concurrency promises of this crate. Our approach is based on property testing;
-we generate many different scenarios for active_standby and loom validates
-that every scenario is correct. You can read in much greater detail about this
-in `tests/README.md`.
-
-Loom only sees accesses made through its own types, though, and so there is a
-significant amount of code dedicated to instrumenting our code for loom.
-Furthermore, loom itself has limitations (e.g. it cannot model SeqCst
-accesses). For the sake of consistency between production and test code we
-implement our code in a way loom can model (e.g. `fence(SeqCst)` paired with a
-weaker ordering on the access) instead of converting the code at compile time
-(e.g. SeqCst access in release but cfg(loom) which weakens it and adds a
-fence).
-
-If you make an update to the primitives please make sure that loom is updated.
-See `Updating Primitives` in `tests/README.md`.
+Testability has shaped the code in `src/`. Under loom and Miri, `coverage.rs`
+counts which protocol paths the tests reach, and debug builds add the deadlock
+checks above. It has shaped the code that ships too:
+- The tables are held in a `TrackedCell`, so that loom can see who uses them.
+- The read/write handshake pairs `fence(SeqCst)` with weaker accesses instead
+  of using `SeqCst` accesses, which loom
+  [doesn't model](https://github.com/tokio-rs/loom/issues/180), so that the
+  loom models check the orderings production relies on.
