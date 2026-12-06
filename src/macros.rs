@@ -5,16 +5,10 @@
 // - https://doc.rust-lang.org/stable/rustdoc/documentation-tests.html#documenting-macros
 // - doc tests mock another crate utilizing the macro.
 
-/// These macros automatically generates an easy to use interface for
-/// interacting with an `ActiveStandby` data structure. Note that this is done for
-/// each underlying table, as opposed to an `RwLock` which is generic over all
-/// underlying types.
-///
-/// Using the plain AsLockHandle/AsLock requires users to call to the
-/// `update_tables` interface as oppossed to an `RwLock` which lets users directly
-/// mutate their desired table. Using these macros allows client libraries to
-/// create interfaces (per container), which wrap the calls to `update_tables`
-/// and allows for a UI much like a plain `RwLock`.
+/// Generates an `AsLockHandle` and guards wrapping a specific type, so you can
+/// add methods such as `push` to the write guard instead of calling
+/// `update_tables`. This is how `unsync::collections` are built, and it's
+/// optional, since the generic `AsLockHandle` works with any type.
 ///
 /// This macro is valid for templated types. The macro can't handle paths, so
 /// you can't pass '`std::collections::HashMap`'. In such a case just put the
@@ -22,8 +16,6 @@
 ///
 // TODO: Is there some way to get all of the mutable methods of Table and
 // automatically generate `UpdateTables` wrappers for them?
-/// Generates an `unsync::AsLockHandle` for the type passed in.
-///
 /// # Example
 ///
 /// ```
@@ -178,22 +170,14 @@ macro_rules! generate_lockless_aslockhandle {
     };
 }
 
-/// These macros automatically generates an easy to use interface for
-/// interacting with an `ActiveStandby` data structure. Note that this is done for
-/// each underlying table, as opposed to an `RwLock` which is generic over all
-/// underlying types.
-///
-/// Using the plain AsLockHandle/AsLock requires users to call to the
-/// `update_tables` interface as oppossed to an `RwLock` which lets users directly
-/// mutate their desired table. Using these macros allows client libraries to
-/// create interfaces (per container), which wrap the calls to `update_tables`
-/// and allows for a UI much like a plain `RwLock`.
+/// Generates an `AsLock` and guards wrapping a specific type, so you can add
+/// methods such as `push` to the write guard instead of calling
+/// `update_tables`. This is how `sync::collections` are built, and it's
+/// optional, since the generic `AsLock` works with any type.
 ///
 /// This macro is valid for templated types. The macro can't handle paths, so
 /// you can't pass '`std::collections::HashMap`'. In such a case just put the
 /// `use` statement in the module.
-///
-/// Generates a `sync::AsLock` for the type passed in.
 ///
 /// # Example
 ///
