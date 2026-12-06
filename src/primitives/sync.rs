@@ -127,6 +127,22 @@ impl<T> Table<T> {
 /// lets reads scale with the number of cores. By default there is one shard per
 /// core (see `with_shards` to choose); threads that share a shard still work
 /// correctly, they just contend with each other.
+///
+/// # Sharing large entries
+///
+/// Both tables hold a copy of the data. If the entries are large, wrap them in
+/// an `Arc` so both tables share 1 copy. Replace the `Arc` in the table instead
+/// of mutating the shared value, since the update runs once per table.
+///
+/// ```
+/// use active_standby::sync::AsLock;
+/// use std::sync::Arc;
+///
+/// let table = AsLock::new(vec![Arc::new(1)]);
+/// let two = Arc::new(2);
+/// table.write().update_tables_closure(move |table| table[0] = Arc::clone(&two));
+/// assert_eq!(*table.read()[0], 2);
+/// ```
 pub struct AsLock<T> {
     // The table readers use. Only write guards store it, swapping in the
     // standby table when dropped, so reads never block on the writer.

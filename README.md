@@ -1,42 +1,28 @@
 A library for high concurrency reads.
 
 This library is named after the 2 (identical) tables that are held internally:
-- Active - this is the table that all Readers view. This table will never be
-  write locked, so readers never face contention.
-- Standby - this is the table that writers mutate. A writer should face minimal
+- Active - the table that all Readers view. It is never write locked, so
+  readers never face contention.
+- Standby - the table that writers mutate. A writer should face minimal
   contention retrieving this table since Readers move to the Active table
   whenever calling `.read()`.
 
-There are 2 ways to use this crate:
-1. Direct interaction with `AsLock`/`AsLockHandle`. This is more flexible 
-   since users can pass in any struct they want and mutate it however they
-   choose. All updates though, will need to be done by passing a function
-   instead of via mutable methods (`UpdateTables` trait).
-2. Using collections which are built out of the primitives but which provide an
-   API similar to `RwLock<T>`; writers can directly call to methods without
-   having to provide a mutator function.
+Users of this crate face 2 choices:
+1. Unsync vs Sync - we recommend using Sync for ergonomics. Unsync offers
+  stricter guarantees on performance, but, as shown in benchmarks, the
+  difference in practice is tiny.
+2. Primitives vs Collections - The crate offers prebuilt collections (e.g.
+  `AsVec`) for common data types. Alternatively you can wrap any data using
+  the primitives (and generate macros) yourself.
 
-Use the `sync` module. Its `AsLock` is `Sync` and is meant to feel like a
-`RwLock`: put it in an `Arc` (or a `static`) and call `read()` from anywhere.
-Reads never block on a writer, and scale with the number of cores, since
-readers announce themselves on a per-thread, cache padded shard of the reader
-count (one shard per core by default, see `AsLock::with_shards`). You cannot
-gain direct write access to the underlying table, due to the need to keep the
-two tables identical.
+The cost of minimizing contention is:
+1. Memory - There are 2 copies of the data, so that one will always be free.
+2. CPU - The writer must apply all updates twice, once to each table. Lock
+   contention for the writer should be less than with a plain RwLock due to
+   Readers using the active_table.
 
-The crate also has an `unsync` module, whose `AsLockHandle` needs a separate
-handle per thread/task (it is `Send` but not `Sync`, hence the name) and
-whose reads are not reentrant. In exchange it makes stronger promises, such as
-wait-free reads. See [benches/README.md](benches/README.md#why-keep-unsync) for
-when it's worth it. Before 3.0.0, unsync was named lockless.
-
-The benchmarks below (16-core x86_64) have every thread hold each guard and
-think between guards for a simulated time (readers hold 1-2 µs and think 1-5
-µs, the writer holds 2-10 µs and thinks 10-100 µs), with N threads reading and
-1 writing. They time only taking and dropping a guard. Each cell is the range
-over 4 runs, since this machine is noisy. [`left-right`](https://crates.io/crates/left-right)
-is a crate with the same objectives, which offers `!Sync` read handles. See
-[benches/README.md](benches/README.md) for the other benchmarks and details.
+Below is a sampling from running the benchmarks. For more detail see
+[benches/README.md](benches/README.md).
 
 Read:
 
@@ -52,19 +38,6 @@ Write:
 | 2         | 149–184 ns | 134–159 ns  | 155–379 ns   | 2.4–2.6 µs            |
 | 14        | 0.8–2.3 µs | 0.54–5.1 µs | 1–2 µs       | 24–120 µs             |
 
-Reads never wait on the writer, so they stay within about 100 ns, while a
-plain `RwLock`'s readers wait out the writer's holds and its writer waits out
-every reader's.
-
-The cost of minimizing contention is:
-1. Memory - Internally there are 2 copies of the underlying type the user
-   created. This is needed to allow there to always be a table that Readers can
-   access without contention.
-2. CPU - The writer must apply all updates twice, once to each table. Lock
-   contention for the writer should be less than with a plain RwLock due to
-   Readers using the active_table, so it's possible that write times themselves
-   will drop.
-
 ### Example
 
 ```rust
@@ -72,23 +45,16 @@ use active_standby::sync::AsLock;
 use std::sync::Arc;
 use std::thread;
 
-// If the entries in your table are large, you may want to hold only 1 copy
-// shared by both tables. This is safe so long as you never mutate the
-// shared data; only remove and replace it in the table.
-let table = Arc::new(AsLock::new(vec![Arc::new(1)]));
+let table = Arc::new(AsLock::new(vec![1]));
 let table2 = Arc::clone(&table);
 
 let reader = thread::spawn(move || {
-    while *table2.read()[0] != 2 {
+    while *table2.read() != vec![1, 2] {
         thread::yield_now();
     }
 });
 
-let two = Arc::new(2);
-table.write().update_tables_closure(move |table| {
-    // Update the entry in the table, not the shared value behind the Arc.
-    table[0] = Arc::clone(&two);
-});
+table.write().update_tables_closure(|table| table.push(2));
 reader.join().unwrap();
 ```
 
