@@ -1,44 +1,42 @@
 //! A library for high concurrency reads.
 //!
 //! This library is named after the 2 (identical) tables that are held internally:
-//! - Active - this is the table that all Readers view. This table will never be
-//!   write locked, so readers never face contention.
-//! - Standby - this is the table that writers mutate. A writer should face
-//!   minimal contention retrieving this table since Readers move to the Active
-//!   table whenever calling `.read()`.
+//! - Active - the table that all Readers view. It is never write locked, so
+//!   readers never face contention.
+//! - Standby - the table that writers mutate. A writer should face minimal
+//!   contention retrieving this table since Readers move to the Active table
+//!   whenever calling `.read()`.
 //!
-//! There are 2 ways to use this crate:
-//! 1. Direct interaction with `AsLock`/`AsLockHandle`. This is more flexible
-//!    since users can pass in any struct they want and mutate it however they
-//!    choose. All updates though, will need to be done by passing a function
-//!    instead of via mutable methods (`UpdateTables` trait).
-//! 2. Using collections which are built out of the primitives but which provide an
-//!    API similar to `RwLock<T>`; writers can directly call to methods without
-//!    having to provide a mutator function.
-//!
-//! Use the [`sync`] module. Its `AsLock` is `Sync` and is meant to feel like a
-//! `RwLock`: put it in an `Arc` (or a `static`) and call `read()` from
-//! anywhere. Reads never block on a writer, and scale with the number of
-//! cores, since readers announce themselves on a per-thread, cache padded
-//! shard of the reader count (one shard per core by default, see
-//! `AsLock::with_shards`). You cannot gain direct write access to the
-//! underlying table, due to the need to keep the two tables identical.
-//!
-//! The crate also has an [`unsync`] module, whose `AsLockHandle` needs a
-//! separate handle per thread/task (it is `Send` but not `Sync`, hence the
-//! name) and whose reads are not reentrant. In exchange it makes stronger
-//! promises, such as wait-free reads. See
-//! [benches/README.md](https://github.com/matanmarkind/active_standby/blob/main/benches/README.md#why-keep-unsync)
-//! for when it's worth it. Before 3.0.0, unsync was named lockless.
+//! Users of this crate face 2 choices:
+//! 1. Unsync vs Sync - we recommend using Sync for ergonomics. Unsync offers
+//!    stricter guarantees on performance, but, as shown in benchmarks, the
+//!    difference in practice is tiny.
+//! 2. Primitives vs Collections - The crate offers prebuilt collections (e.g.
+//!    `AsVec`) for common data types. Alternatively you can wrap any data using
+//!    the primitives (and generate macros) yourself.
 //!
 //! The cost of minimizing contention is:
-//! 1. Memory - Internally there are 2 copies of the underlying type the user
-//!    created. This is needed to allow there to always be a table that Readers can
-//!    access without contention.
+//! 1. Memory - There are 2 copies of the data, so that one will always be free.
 //! 2. CPU - The writer must apply all updates twice, once to each table. Lock
 //!    contention for the writer should be less than with a plain `RwLock` due to
-//!    Readers using the `active_table`, so it's possible that write times themselves
-//!    will drop.
+//!    Readers using the `active_table`.
+//!
+//! Below is a sampling from running the benchmarks. For more detail see
+//! [benches/README.md](https://github.com/matanmarkind/active_standby/blob/main/benches/README.md).
+//!
+//! Read:
+//!
+//! | N readers | unsync   | sync      | `left-right` | `parking_lot::RwLock` |
+//! |-----------|----------|-----------|--------------|-----------------------|
+//! | 2         | 31–45 ns | 40–58 ns  | 37–50 ns     | 735–815 ns            |
+//! | 14        | 54–88 ns | 74–100 ns | 71–105 ns    | 2–3.2 µs              |
+//!
+//! Write:
+//!
+//! | N readers | unsync     | sync        | `left-right` | `parking_lot::RwLock` |
+//! |-----------|------------|-------------|--------------|-----------------------|
+//! | 2         | 149–184 ns | 134–159 ns  | 155–379 ns   | 2.4–2.6 µs            |
+//! | 14        | 0.8–2.3 µs | 0.54–5.1 µs | 1–2 µs       | 24–120 µs             |
 //!
 //! ### Example
 //!

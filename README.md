@@ -9,17 +9,17 @@ This library is named after the 2 (identical) tables that are held internally:
 
 Users of this crate face 2 choices:
 1. Unsync vs Sync - we recommend using Sync for ergonomics. Unsync offers
-  stricter guarantees on performance, but, as shown in benchmarks, the
-  difference in practice is tiny.
+   stricter guarantees on performance, but, as shown in benchmarks, the
+   difference in practice is tiny.
 2. Primitives vs Collections - The crate offers prebuilt collections (e.g.
-  `AsVec`) for common data types. Alternatively you can wrap any data using
-  the primitives (and generate macros) yourself.
+   `AsVec`) for common data types. Alternatively you can wrap any data using
+   the primitives (and generate macros) yourself.
 
 The cost of minimizing contention is:
 1. Memory - There are 2 copies of the data, so that one will always be free.
 2. CPU - The writer must apply all updates twice, once to each table. Lock
-   contention for the writer should be less than with a plain RwLock due to
-   Readers using the active_table.
+   contention for the writer should be less than with a plain `RwLock` due to
+   Readers using the `active_table`.
 
 Below is a sampling from running the benchmarks. For more detail see
 [benches/README.md](benches/README.md).
@@ -64,7 +64,7 @@ For unsync, see the example on `unsync::AsLockHandle`. For collections, see
 
 # Testing
 
-## Testing code that uses active_standby
+## Testing code that uses `active_standby`
 
 Debug builds panic, instead of deadlocking, when a thread would wait on a read
 guard only it could drop, so run your own tests in debug too (see the
@@ -72,11 +72,11 @@ guard only it could drop, so run your own tests in debug too (see the
 `AsLockHandle`'s `clone`). Locking a lock whose write guard the thread already
 holds panics in every build.
 
-Built with `--cfg loom`, active_standby is instrumented for
+Built with `--cfg loom`, `active_standby` is instrumented for
 [loom](https://crates.io/crates/loom), so a loom model of your code also
-explores active_standby's own synchronization. In that build, use it only
-inside `loom::model`, and depend on loom 0.7, the version active_standby uses,
-so that both share one loom.
+explores `active_standby`'s own synchronization. In that build, use it only
+inside `loom::model`, and depend on loom 0.7, the version `active_standby`
+uses, so that both share one loom.
 
 ## How active_standby is tested
 
