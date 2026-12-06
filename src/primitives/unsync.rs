@@ -229,6 +229,22 @@ type BlockingReaders = std::collections::HashMap<
 /// handle.write().update_tables_closure(|table| table.push(2));
 /// reader.join().unwrap();
 /// ```
+///
+/// # Sharing large entries
+///
+/// Both tables hold a copy of the data. If the entries are large, wrap them in
+/// an `Arc` so both tables share 1 copy. Replace the `Arc` in the table instead
+/// of mutating the shared value, since the update runs once per table.
+///
+/// ```
+/// use active_standby::unsync::AsLockHandle;
+/// use std::sync::Arc;
+///
+/// let handle = AsLockHandle::new(vec![Arc::new(1)]);
+/// let two = Arc::new(2);
+/// handle.write().update_tables_closure(move |table| table[0] = Arc::clone(&two));
+/// assert_eq!(*handle.read()[0], 2);
+/// ```
 pub struct AsLockHandle<T> {
     writer: Arc<Mutex<Writer<T>>>,
     reader: Reader<T>,

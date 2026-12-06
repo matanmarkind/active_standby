@@ -47,23 +47,16 @@
 //! use std::sync::Arc;
 //! use std::thread;
 //!
-//! // If the entries in your table are large, you may want to hold only 1 copy
-//! // shared by both tables. This is safe so long as you never mutate the
-//! // shared data; only remove and replace it in the table.
-//! let table = Arc::new(AsLock::new(vec![Arc::new(1)]));
+//! let table = Arc::new(AsLock::new(vec![1]));
 //! let table2 = Arc::clone(&table);
 //!
 //! let reader = thread::spawn(move || {
-//!     while *table2.read()[0] != 2 {
+//!     while *table2.read() != vec![1, 2] {
 //!         thread::yield_now();
 //!     }
 //! });
 //!
-//! let two = Arc::new(2);
-//! table.write().update_tables_closure(move |table| {
-//!     // Update the entry in the table, not the shared value behind the Arc.
-//!     table[0] = Arc::clone(&two);
-//! });
+//! table.write().update_tables_closure(|table| table.push(2));
 //! reader.join().unwrap();
 //! ```
 //!
