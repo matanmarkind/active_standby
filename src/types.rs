@@ -211,26 +211,21 @@ impl Backoff {
     }
 }
 
-// Loom only sees memory accesses made through its own types, but the tables'
-// data is in a std `UnsafeCell`, guarded by the primitives' own counters. On its
-// own, loom can't tell if a reader and the writer use the same table at once,
-// which is exactly the race the counters exist to prevent. `TrackedCell` makes
-// the accesses visible: the data can only be reached through `read` or
-// `write`, which return a handle that loom tracks from creation until `end`.
-// Loom fails the model if a read and a write of the same cell aren't ordered
-// by happens-before.
-//
-// The data itself stays in a std `UnsafeCell`, and the handles point straight
-// at it, so the code that reads and writes it is the same under loom as outside
-// it. Loom only gets a `()` cell next to the data, which marks when each access
-// starts and ends. Outside loom that cell is absent, and a handle is just the
-// pointer.
+// Loom only sees memory accesses made through its own types, but the tables are
+// guarded by the primitives' own counters. On its own, loom can't tell if a
+// reader and the writer use the same table at once, which is exactly the race
+// the counters exist to prevent. So under loom the data is in loom's
+// `UnsafeCell`, reached only through the pointers it hands out, which loom
+// tracks from `read` or `write` until `end`. Loom fails the model if a read and
+// a write of the same cell aren't ordered by happens-before. Outside loom the
+// data is in a std `UnsafeCell`, and a handle is just the pointer.
 
 /// Data that readers and the writer share, synchronized by the caller.
 pub(crate) struct TrackedCell<T> {
+    #[cfg(not(loom))]
     data: std::cell::UnsafeCell<T>,
     #[cfg(loom)]
-    access: loom::cell::UnsafeCell<()>,
+    data: loom::cell::UnsafeCell<T>,
 }
 
 /// Shared access to a `TrackedCell`'s data, from `TrackedCell::read` to `end`.
@@ -238,10 +233,12 @@ pub(crate) struct TrackedRef<'a, T> {
     // Not a `&'a T`: a guard passed by value (e.g. to `drop`) would keep that
     // reference live until the call returns, but the writer may mutate the data
     // as soon as the guard's drop releases it. std's read guards do the same.
+    #[cfg(not(loom))]
     data: std::ptr::NonNull<T>,
-    _data: std::marker::PhantomData<&'a T>,
+    // `None` after `end`, so that a deref after it fails the model.
     #[cfg(loom)]
-    access: Option<loom::cell::ConstPtr<()>>,
+    data: Option<loom::cell::ConstPtr<T>>,
+    _data: std::marker::PhantomData<&'a T>,
 }
 
 /// Exclusive access to a `TrackedCell`'s data, from `TrackedCell::write` to
@@ -249,18 +246,20 @@ pub(crate) struct TrackedRef<'a, T> {
 pub(crate) struct TrackedMut<'a, T> {
     // Not a `&'a mut T`, for the reason on `TrackedRef::data`: readers may use
     // the data as soon as the write guard's drop swaps the tables.
+    #[cfg(not(loom))]
     data: std::ptr::NonNull<T>,
-    _data: std::marker::PhantomData<&'a mut T>,
     #[cfg(loom)]
-    access: Option<loom::cell::MutPtr<()>>,
+    data: Option<loom::cell::MutPtr<T>>,
+    _data: std::marker::PhantomData<&'a mut T>,
 }
 
 impl<T> TrackedCell<T> {
     pub(crate) fn new(data: T) -> TrackedCell<T> {
         TrackedCell {
+            #[cfg(not(loom))]
             data: std::cell::UnsafeCell::new(data),
             #[cfg(loom)]
-            access: loom::cell::UnsafeCell::new(()),
+            data: loom::cell::UnsafeCell::new(data),
         }
     }
 
@@ -274,10 +273,11 @@ impl<T> TrackedCell<T> {
     #[track_caller]
     pub(crate) unsafe fn read(&self) -> TrackedRef<'_, T> {
         TrackedRef {
+            #[cfg(not(loom))]
             data: std::ptr::NonNull::from(&self.data).cast(),
-            _data: std::marker::PhantomData,
             #[cfg(loom)]
-            access: Some(self.access.get()),
+            data: Some(self.data.get()),
+            _data: std::marker::PhantomData,
         }
     }
 
@@ -288,10 +288,11 @@ impl<T> TrackedCell<T> {
     #[track_caller]
     pub(crate) unsafe fn write(&self) -> TrackedMut<'_, T> {
         TrackedMut {
+            #[cfg(not(loom))]
             data: std::ptr::NonNull::from(&self.data).cast(),
-            _data: std::marker::PhantomData,
             #[cfg(loom)]
-            access: Some(self.access.get_mut()),
+            data: Some(self.data.get_mut()),
+            _data: std::marker::PhantomData,
         }
     }
 }
@@ -313,7 +314,7 @@ impl<T> TrackedRef<'_, T> {
         #[cfg(loom)]
         {
             AtomicUsize::new(0).load(Ordering::Relaxed);
-            self.access = None;
+            self.data = None;
         }
     }
 }
@@ -327,7 +328,7 @@ impl<T> TrackedMut<'_, T> {
         #[cfg(loom)]
         {
             AtomicUsize::new(0).load(Ordering::Relaxed);
-            self.access = None;
+            self.data = None;
         }
     }
 }
@@ -337,7 +338,12 @@ impl<T> std::ops::Deref for TrackedRef<'_, T> {
     fn deref(&self) -> &T {
         // SAFETY: The data outlives `'a`, and `read`'s caller guarantees no
         // writes until `end`, after which the guards no longer deref this.
-        unsafe { self.data.as_ref() }
+        #[cfg(not(loom))]
+        let data = unsafe { self.data.as_ref() };
+        // SAFETY: As above.
+        #[cfg(loom)]
+        let data = unsafe { self.data.as_ref().expect("deref after `end`").deref() };
+        data
     }
 }
 
@@ -346,21 +352,33 @@ impl<T> std::ops::Deref for TrackedMut<'_, T> {
     fn deref(&self) -> &T {
         // SAFETY: The data outlives `'a`, and `write`'s caller guarantees no
         // other access until `end`, after which the guards no longer deref this.
-        unsafe { self.data.as_ref() }
+        #[cfg(not(loom))]
+        let data = unsafe { self.data.as_ref() };
+        // Through the raw pointer, since `MutPtr::deref` would make a `&mut T`.
+        #[cfg(loom)]
+        let data = self.data.as_ref().expect("deref after `end`").with(|ptr| {
+            // SAFETY: As above.
+            unsafe { &*ptr }
+        });
+        data
     }
 }
 
 impl<T> std::ops::DerefMut for TrackedMut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: As for `deref`.
-        unsafe { self.data.as_mut() }
+        #[cfg(not(loom))]
+        let data = unsafe { self.data.as_mut() };
+        // SAFETY: As for `deref`.
+        #[cfg(loom)]
+        let data = unsafe { self.data.as_ref().expect("deref after `end`").deref() };
+        data
     }
 }
 
 // SAFETY: `TrackedRef` only hands out `&T`, which is `Sync` when `T: Sync`. Its
-// pointers make it `!Sync` only because they're raw: the data's is used as a
-// `&'a T`, and loom's `ConstPtr` is never dereferenced (it points to `()`; it's
-// only loom's marker for the access). This keeps the read guards `Sync`.
+// pointer (loom's `ConstPtr` under loom) makes it `!Sync` only because it's raw,
+// and it's only used as a `&'a T`. This keeps the read guards `Sync`.
 unsafe impl<T: Sync> Sync for TrackedRef<'_, T> {}
 
 // Each thread that reads a `sync::AsLock` gets a small index, which picks its
