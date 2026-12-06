@@ -280,7 +280,6 @@ fn run_models(work: &Path, primitive: &str) -> String {
         .arg(TIMEOUT_SECS.to_string())
         .args([
             "cargo",
-            "+nightly",
             "test",
             "--test",
             "loom",

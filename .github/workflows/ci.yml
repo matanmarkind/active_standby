@@ -5,8 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-  # Weekly run so a nightly-toolchain change that breaks loom/Miri/ASan shows
-  # up even when nobody is pushing.
+  # Weekly run so a nightly-toolchain change that breaks Miri or the sanitizers
+  # shows up even when nobody is pushing.
   schedule:
     - cron: "0 6 * * 1"
 
@@ -69,18 +69,18 @@ jobs:
       - run: cargo doc --no-deps
 
   loom:
-    name: Loom (nightly)
+    name: Loom
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       RUSTFLAGS: --cfg loom
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo +nightly test --test loom --release
+      - run: cargo test --test loom --release
       # With the models' flags and profile, so that it rebuilds only the crate.
-      - run: cargo +nightly test --test loom_mutants --release
+      - run: cargo test --test loom_mutants --release
       - run: tests/loom_parallel.sh 4 sync::exhaustive_full
       - run: tests/loom_parallel.sh 4 unsync::exhaustive_full
 
