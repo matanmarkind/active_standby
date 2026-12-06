@@ -1,0 +1,26 @@
+name: Bench
+
+# The whole suite, always on 16 vCPUs, which bench.rs's reader counts assume.
+# ARM, whose weaker memory model makes atomic orderings cost more than on x86.
+# The runner shares its host with other tenants, so expect noise between runs.
+on: workflow_dispatch
+
+jobs:
+  bench:
+    runs-on: blacksmith-16vcpu-ubuntu-2404-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Keeps one line per benchmark, in the format of benches/records.
+      # Criterion prints long names on the line before their times.
+      - shell: bash # Adds pipefail, so a failed `cargo bench` fails the step.
+        run: |
+          echo "# blacksmith-16vcpu-ubuntu-2404-arm, $(rustc -V), ${{ github.sha }}" > bench.txt
+          cargo bench --bench bench \
+            | awk '/time:/ { name = ($1 == "time:") ? prev : $1; sub(/.*time:/, ""); printf "%-31s time:%s\n", name, $0 } { prev = $1 }' \
+            >> bench.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench
+          path: bench.txt
