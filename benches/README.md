@@ -1,6 +1,7 @@
 # Benchmarks
 
-Run with `cargo bench`.
+Run with `cargo bench`. `record.sh` runs bench.yml (16 vCPU ARM) on the current
+branch and saves the results to `records/` as this version's record.
 
 Results from a 16-core x86_64 machine. Each cell is the range of criterion's
 estimates over 4 runs (see `records/bench-3_0_0.txt` for every run), to show
