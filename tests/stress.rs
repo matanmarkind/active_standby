@@ -1,6 +1,6 @@
 //! Threads that loop over the ops of the loom models (`tests/loom.rs`) on one
 //! lock, so that Miri and the sanitizers see their accesses overlap (see
-//! "Miri" in tests/README.md).
+//! "Stress" in tests/README.md).
 
 #![cfg(not(loom))]
 
