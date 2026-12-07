@@ -14,7 +14,8 @@ Each benchmark takes and drops a read guard (`rguard_*`) or a write guard
   where the writer writes far less often than readers read.
 
 Run with `cargo bench`. `record.sh` runs bench.yml (4 runs, on 16 vCPU ARM) on
-the current branch and saves the results to `records/` as this version's record.
+HEAD and saves the results to `records/` as this version's record. It runs on
+the ActiveStandby fork, which it pushes to through a git remote named `org`.
 
 ## Results
 
