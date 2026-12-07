@@ -8,8 +8,8 @@
 // Generated models. See tests/README.md for what a program may do, and why
 // these ops are enough.
 
-use active_standby::coverage::{self, Event};
 use active_standby::UpdateTables;
+use active_standby::coverage::{self, Event};
 use loom::sync::Arc;
 use loom::thread;
 use proptest::prelude::*;

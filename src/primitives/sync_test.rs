@@ -83,11 +83,13 @@ fn publish_update() {
             // Perform check in another thread to avoid potential deadlock
             // (calling both read and write on aslock at the same time).
             let aslock = Arc::clone(&aslock);
-            assert!(thread::spawn(move || {
-                assert_eq!(aslock.read().len(), 0);
-            })
-            .join()
-            .is_ok());
+            assert!(
+                thread::spawn(move || {
+                    assert_eq!(aslock.read().len(), 0);
+                })
+                .join()
+                .is_ok()
+            );
         }
     }
 
@@ -108,11 +110,13 @@ fn update_tables_closure() {
             // Perform check in another thread to avoid potential deadlock
             // (calling both read and write on aslock at the same time).
             let aslock = Arc::clone(&aslock);
-            assert!(thread::spawn(move || {
-                assert_eq!(aslock.read().len(), 0);
-            })
-            .join()
-            .is_ok());
+            assert!(
+                thread::spawn(move || {
+                    assert_eq!(aslock.read().len(), 0);
+                })
+                .join()
+                .is_ok()
+            );
         }
     }
 
