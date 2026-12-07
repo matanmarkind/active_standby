@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs bench.yml on the current branch, and saves its results as the record
-# for the version in Cargo.toml.
+# Runs bench.yml on the current branch, and saves its runs' results as the
+# record for the version in Cargo.toml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,8 +18,18 @@ record="benches/records/bench-${version//./_}.txt"
 url=$(gh workflow run bench.yml --ref "$branch" | grep -o 'https://\S*/actions/runs/[0-9]*')
 run=${url##*/}
 echo "Running $url"
+# The API can lag the dispatch, so watching right away may 404.
+for _ in {1..12}; do
+  gh run view "$run" > /dev/null 2>&1 && break
+  sleep 5
+done
 gh run watch "$run" --exit-status --interval 60 > /dev/null
 
-gh run download "$run" --name bench --dir benches/records
-mv benches/records/bench.txt "$record"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+gh run download "$run" --pattern 'bench-*' --dir "$tmp"
+for dir in "$tmp"/*/; do
+  echo "# $(basename "$dir")"
+  cat "$dir/bench.txt"
+done > "$record"
 echo "Saved $record"
