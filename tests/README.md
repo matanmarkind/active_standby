@@ -171,8 +171,9 @@ to changing the scope for `exhaustive_fast`.
 Miri and the sanitizers only see the schedules a run takes. `tests/stress.rs`
 makes overlaps common by looping threads over every op (see `Ops`) on one lock,
 with two additions loom doesn't need: each write adds one twice, so a read can
-catch half of one, and `ReadAcrossSwap` ends the writer's wait in turn by
-dropping the guard, by taking a later guard, and by dropping the reader.
+catch half of one, and `ReadAcrossSwap` leaves the writer two readers to wait
+on, then ends the wait in turn by dropping the guard, by taking a later guard,
+and by dropping the reader.
 
 The stress tests are the only ones here a plain `cargo test` runs, in debug,
 so they also show that the debug assertions (including deadlock detection)
