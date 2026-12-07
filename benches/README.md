@@ -18,21 +18,23 @@ the current branch and saves the results to `records/` as this version's record.
 
 ## Results
 
-From a 16-core x86_64 machine. Each cell is the range of criterion's estimates
-over 4 runs (see `records/bench-*.txt` for every run), to show how noisy this
-machine is: solo stays within about 10% between runs, while contention and work
-often vary by 2x, so only large differences and trends are meaningful there.
-Each benchmark times only the lock: taking and dropping a guard (including any
-wait for it), and for writes a tiny update.
+From 4 runs at once on Blacksmith's `blacksmith-16vcpu-ubuntu-2404-arm` runner
+(16 vCPU ARM), likely on different hosts shared with other tenants. Each cell
+is the range of criterion's estimates over the 4 runs (see
+`records/bench-4_0_0.txt` for every run), to show how noisy this is: solo stays
+within a few %, while contention and work vary by up to about 50% (2x for
+sync's write with work and 14 readers), so only large differences and trends
+are meaningful there. Each benchmark times only the lock: taking and dropping a
+guard (including any wait for it), and for writes a tiny update.
 [`left-right`](https://crates.io/crates/left-right) is included as a crate with
 the same objectives, which offers `!Sync` read handles.
 
 ### Solo
 
-| guard    | unsync     | sync     | `left-right` | `parking_lot::RwLock` |
-|----------|------------|----------|--------------|-----------------------|
-| `rguard` | 5.7–6.5 ns | 14–15 ns | 13–14 ns     | 13 ns                 |
-| `wguard` | 43–46 ns   | 24–25 ns | 39–42 ns     | 10 ns                 |
+| guard    | unsync   | sync     | `left-right` | `parking_lot::RwLock` |
+|----------|----------|----------|--------------|-----------------------|
+| `rguard` | 17 ns    | 23 ns    | 23 ns        | 20 ns                 |
+| `wguard` | 91–94 ns | 94–97 ns | 78 ns        | 14 ns                 |
 
 ### Contention
 
@@ -40,15 +42,15 @@ the same objectives, which offers `!Sync` read handles.
 
 | N readers | unsync   | sync       | `left-right` | `parking_lot::RwLock` |
 |-----------|----------|------------|--------------|-----------------------|
-| 2         | 25–28 ns | 178–279 ns | 44–60 ns     | 1–1.1 µs              |
-| 14        | 17–50 ns | 37–85 ns   | 59–74 ns     | 3.8–5.4 µs            |
+| 2         | 25–27 ns | 122–131 ns | 41–53 ns     | 390–510 ns            |
+| 14        | 18–28 ns | 62–91 ns   | 40–60 ns     | 0.74–1.2 µs           |
 
 `wguard_contention/*`:
 
 | N readers | unsync     | sync       | `left-right` | `parking_lot::RwLock` |
 |-----------|------------|------------|--------------|-----------------------|
-| 2         | 316–389 ns | 194–227 ns | 352–369 ns   | 51–110 ns             |
-| 14        | 2.4–5.4 µs | 1.2–2 µs   | 2.2–2.4 µs   | 5.1–5.6 µs            |
+| 2         | 594–786 ns | 429–488 ns | 507–700 ns   | 57–88 ns              |
+| 14        | 3.7–4.2 µs | 1.1–1.2 µs | 1.3–1.5 µs   | 618–687 ns            |
 
 ### Work
 
@@ -58,37 +60,33 @@ variant.
 
 `rguard_work/*`:
 
-| N readers | unsync    | sync       | `left-right` | `parking_lot::RwLock` |
-|-----------|-----------|------------|--------------|-----------------------|
-| 2         | 44–49 ns  | 55–62 ns   | 52–68 ns     | 0.8–1 µs              |
-| 14        | 70–219 ns | 95–120 ns  | 91–115 ns    | 2.2–2.7 µs            |
+| N readers | unsync   | sync     | `left-right` | `parking_lot::RwLock` |
+|-----------|----------|----------|--------------|-----------------------|
+| 2         | 48–51 ns | 57–65 ns | 53–55 ns     | 1.1 µs                |
+| 14        | 46–57 ns | 58–65 ns | 51–55 ns     | 1.9–2.1 µs            |
 
 `wguard_work/*`:
 
-| N readers | unsync      | sync        | `left-right` | `parking_lot::RwLock` |
-|-----------|-------------|-------------|--------------|-----------------------|
-| 2         | 179–252 ns  | 150–204 ns  | 175–217 ns   | 2.4–2.6 µs            |
-| 14        | 0.98–13 µs  | 0.58–20 µs  | 1.3–10 µs    | 23–29 µs              |
-
-With 14 readers, unsync, sync and `left-right` writes each took 1-2 µs in 3
-runs and 10-20 µs in the other, all in the same run, while the plain `RwLock`
-didn't change. Not yet explained.
+| N readers | unsync     | sync       | `left-right` | `parking_lot::RwLock` |
+|-----------|------------|------------|--------------|-----------------------|
+| 2         | 395–482 ns | 270–323 ns | 283–378 ns   | 4.6–4.9 µs            |
+| 14        | 1.8–2.2 µs | 444–964 ns | 529–796 ns   | 22–31 µs              |
 
 ### Takeaways
 
 Unsync, sync and `left-right` reads never wait on the writer, so they stay
-within tens of ns under contention and about 100 ns with work, while a plain
+within about 130 ns under contention and 65 ns with work, while a plain
 `RwLock`'s readers wait out the writer and contend on one lock word, costing
-µs. Unsync's reads are the cheapest, about 6 ns solo; sync's pay for finding
-their thread's shard and for an RMW (and a fence, see "Loom" in the crate
-README), but with work all three are within a few tens of ns of each other.
+0.4-2 µs. Unsync's reads are the cheapest, about 17 ns solo; sync's pay for
+finding their thread's shard and for an RMW (and a fence, see "Loom" in the
+crate README), but with work all three are within about 15 ns of each other.
 
 The price is paid by the writer, which applies every update twice and waits for
 readers to leave the table it is about to update. Solo, that makes a write
-2.5-4.5x a plain `RwLock`'s. Under contention it depends on N: with 2 readers
-a plain `RwLock`'s writer is cheapest, with 14 it is the most expensive. With
-work, a plain `RwLock`'s writer waits out every reader's hold, so
-active_standby's writer is about 10x cheaper.
+5.5-7x a plain `RwLock`'s. Under contention a plain `RwLock`'s writer is the
+cheapest, by 2-6x with 14 readers and more with 2. With work, a plain
+`RwLock`'s writer waits out every reader's hold, so active_standby's writer is
+at least 10x cheaper.
 
 ## Why keep unsync?
 
