@@ -179,7 +179,10 @@ mod unsync_test {
             wg.insert(12, -1);
         }
 
-        assert_eq!(format!("{table:?}"), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12: -1} }");
+        assert_eq!(
+            format!("{table:?}"),
+            "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12: -1} }"
+        );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: {12: -1} }",

@@ -358,7 +358,10 @@ mod unsync_test {
             table.write().push(12);
         }
 
-        assert_eq!(format!("{table:?}"), "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: [], active_table: [12] }");
+        assert_eq!(
+            format!("{table:?}"),
+            "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: [], active_table: [12] }"
+        );
         assert_eq!(
             format!("{:?}", table.write()),
             "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: [12] }",
@@ -424,11 +427,13 @@ mod sync_test {
             {
                 // Perform check in another thread to avoid potential deadlock
                 // (calling both read and write on aslock at the same time).
-                assert!(thread::spawn(move || {
-                    assert_eq!(lock2.read().len(), 0);
-                })
-                .join()
-                .is_ok());
+                assert!(
+                    thread::spawn(move || {
+                        assert_eq!(lock2.read().len(), 0);
+                    })
+                    .join()
+                    .is_ok()
+                );
             }
         }
 
@@ -449,11 +454,13 @@ mod sync_test {
                 // Perform check in another thread to avoid potential deadlock
                 // (calling both read and write on aslock at the same time).
                 let table = Arc::clone(&table);
-                assert!(thread::spawn(move || {
-                    assert_eq!(table.read().len(), 0);
-                })
-                .join()
-                .is_ok());
+                assert!(
+                    thread::spawn(move || {
+                        assert_eq!(table.read().len(), 0);
+                    })
+                    .join()
+                    .is_ok()
+                );
             }
         }
 
@@ -612,11 +619,13 @@ mod sync_test {
                 // Perform check in another thread to avoid potential deadlock
                 // (calling both read and write on aslock at the same time).
                 let table = Arc::clone(&table);
-                assert!(thread::spawn(move || {
-                    assert_eq!(*table.read(), vec![]);
-                })
-                .join()
-                .is_ok());
+                assert!(
+                    thread::spawn(move || {
+                        assert_eq!(*table.read(), vec![]);
+                    })
+                    .join()
+                    .is_ok()
+                );
             }
         }
 

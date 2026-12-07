@@ -7,13 +7,13 @@
 ///
 /// See historical benchmark results in "`active_standby/benches/records`/".
 use active_standby::UpdateTables;
-use criterion::{criterion_group, criterion_main, Bencher, BenchmarkId, Criterion, SamplingMode};
+use criterion::{Bencher, BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
 use more_asserts::assert_gt;
 use parking_lot::RwLock;
 use std::hint::{black_box, spin_loop};
 use std::ops::{Deref, Range};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 struct AddOne {}
