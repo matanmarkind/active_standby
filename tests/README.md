@@ -211,7 +211,10 @@ errors, such as using or freeing a table after it was freed.
 TSan finds races from the orderings the code asks for, on any hardware. But
 ARM's weaker memory model reorders accesses x86 keeps in order, so there a
 too-weak ordering can actually corrupt a table, for ASan or the stress tests'
-checks to catch. So CI runs them on ARM. Nightly also runs them on x86.
+checks to catch. So CI runs ASan on ARM, and nightly also runs it on x86. CI
+runs TSan on x86, since on ARM it crashes as it starts: `-Z build-std`
+instruments the atomic helper functions that TSan's runtime calls while it
+initializes.
 
 Both run in release, as close to what ships as they can be. For TSan this also
 matters for what it finds: debug builds add deadlock detection, whose SeqCst

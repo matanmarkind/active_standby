@@ -1,7 +1,7 @@
 name: Nightly
 
 # CI, so that a new toolchain or RustSec advisory that breaks it shows up
-# without a push, the sanitizers on x86, then the `sampled_large` tests
+# without a push, ASan on x86, then the `sampled_large` tests
 # (tests/loom.rs), too slow for every push.
 on:
   schedule:
@@ -15,19 +15,15 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
-  # CI runs the sanitizers on ARM. x86 is what most users run, and compiles
-  # the atomics to different instructions.
-  sanitizers-x86:
-    name: Sanitizer (${{ matrix.sanitizer }}, x86)
+  # CI runs ASan on ARM. x86 is what most users run, and compiles the atomics
+  # to different instructions.
+  asan-x86:
+    name: AddressSanitizer (x86)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        sanitizer: [address, thread]
     env:
-      RUSTFLAGS: -Zsanitizer=${{ matrix.sanitizer }}
-      RUSTDOCFLAGS: -Zsanitizer=${{ matrix.sanitizer }}
+      RUSTFLAGS: -Zsanitizer=address
+      RUSTDOCFLAGS: -Zsanitizer=address
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
