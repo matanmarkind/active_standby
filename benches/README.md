@@ -13,8 +13,8 @@ Each benchmark takes and drops a read guard (`rguard_*`) or a write guard
   guards for a simulated time. This is closer to a real read-heavy workload,
   where the writer writes far less often than readers read.
 
-Run with `cargo bench`. `record.sh` runs bench.yml (16 vCPU ARM) on the current
-branch and saves the results to `records/` as this version's record.
+Run with `cargo bench`. `record.sh` runs bench.yml (4 runs, on 16 vCPU ARM) on
+the current branch and saves the results to `records/` as this version's record.
 
 ## Results
 
