@@ -270,9 +270,10 @@ const WRITE_HOLD: Range<Duration> = Duration::from_micros(2)..Duration::from_mic
 const WRITE_THINK: Range<Duration> = Duration::from_micros(10)..Duration::from_micros(100);
 
 // Each benchmark compares unsync v. sync v. `left-right` (see `LeftRight`) v. a
-// plain `parking_lot::RwLock`.
-// Benchmark ids are `{op}/{variant}/{N}`, with N background reader threads, N
-// in {2, 14}: active_standby is for many concurrent readers.
+// plain `parking_lot::RwLock`, for a read (`rguard_*`) and a write (`wguard_*`),
+// in 3 categories: solo, contention and work. Ids are
+// `{guard}_{category}/{variant}/{N}`, with N background reader threads, N in
+// {2, 14}: active_standby is for many concurrent readers. Solo has no N.
 //
 // Every benchmark times only the lock, never the work done while holding a
 // guard: for a read, taking the guard (including any wait for it) and dropping
@@ -280,19 +281,14 @@ const WRITE_THINK: Range<Duration> = Duration::from_micros(10)..Duration::from_m
 // unsync and sync, replaying the last guard's updates), a tiny update, and
 // dropping it (the swap).
 //
-// - `rguard_uncontended/{variant}`: a read with no other threads using the
-//   lock. The read path's own cost, and the quietest number, so it shows small
-//   regressions the contended benchmarks hide in noise. Unsync takes a guard
-//   with a load, a store, a `SeqCst` fence (`mfence` on x86) and a load, and
-//   drops it with a load and a store. Sync looks up its thread's shard, then
-//   takes it with an atomic RMW, a `SeqCst` fence and a load, and drops it with
-//   another RMW. A plain RwLock takes it with a CAS and drops it with an RMW.
-//
-// - `rguard_no_writer/{variant}/{N}`: a read while N threads read nonstop and
-//   nothing writes. This isolates readers sharing cache lines. Unsync readers
-//   share nothing writable. Sync readers each do their RMWs on their own cache
-//   padded shard, so they rarely share a cache line. A plain RwLock has every
-//   reader do its RMWs on the same lock word.
+// - `rguard_solo/{variant}` and `wguard_solo/{variant}`: a read, or a write,
+//   with no other threads using the lock. The read or write path's own cost,
+//   and the quietest numbers, so they show small regressions the other
+//   categories hide in noise. Unsync takes a read guard with a load, a store, a
+//   `SeqCst` fence (`mfence` on x86) and a load, and drops it with a load and a
+//   store. Sync looks up its thread's shard, then takes it with an atomic RMW, a
+//   `SeqCst` fence and a load, and drops it with another RMW. A plain RwLock
+//   takes it with a CAS and drops it with an RMW.
 //
 // - `rguard_contention/{variant}/{N}` and `wguard_contention/{variant}/{N}`: a
 //   read, or a write, while N threads read nonstop and (for reads) 1 more
@@ -320,8 +316,8 @@ const NUM_READERS: [u64; 2] = [2, 14];
 
 #[derive(Clone, Copy)]
 enum Op {
-    ReadUncontended,
-    ReadNoWriter,
+    ReadSolo,
+    WriteSolo,
     ReadContention,
     WriteContention,
     ReadWork,
@@ -331,8 +327,8 @@ enum Op {
 impl Op {
     fn group_name(self) -> &'static str {
         match self {
-            Op::ReadUncontended => "rguard_uncontended",
-            Op::ReadNoWriter => "rguard_no_writer",
+            Op::ReadSolo => "rguard_solo",
+            Op::WriteSolo => "wguard_solo",
             Op::ReadContention => "rguard_contention",
             Op::WriteContention => "wguard_contention",
             Op::ReadWork => "rguard_work",
@@ -408,17 +404,15 @@ fn bench<L: Lock>(c: &mut Criterion, op: Op, num_readers: u64, lock: &L) {
                 spin_for(rng.duration(&WRITE_THINK));
             });
         }
-        Op::ReadUncontended | Op::ReadNoWriter | Op::WriteContention | Op::WriteWork => {}
+        Op::ReadSolo | Op::WriteSolo | Op::WriteContention | Op::WriteWork => {}
     }
 
     let h = lock.handle();
     // The bench thread is thread 0: a reader, or the writer for `wguard_*`.
     let mut rng = Rng::for_thread(0);
     let routine: Box<dyn FnMut(&mut Bencher)> = match op {
-        Op::ReadUncontended | Op::ReadNoWriter | Op::ReadContention => {
-            Box::new(|b| b.iter(|| assert_gt!(*h.read(), 0)))
-        }
-        Op::WriteContention => Box::new(|b| {
+        Op::ReadSolo | Op::ReadContention => Box::new(|b| b.iter(|| assert_gt!(*h.read(), 0))),
+        Op::WriteSolo | Op::WriteContention => Box::new(|b| {
             b.iter(|| {
                 let mut guard = h.write();
                 L::update(&mut guard);
@@ -460,7 +454,7 @@ fn bench<L: Lock>(c: &mut Criterion, op: Op, num_readers: u64, lock: &L) {
             .measurement_time(Duration::from_millis(200));
     }
     match op {
-        Op::ReadUncontended => group.bench_function(L::NAME, routine),
+        Op::ReadSolo | Op::WriteSolo => group.bench_function(L::NAME, routine),
         _ => group.bench_function(BenchmarkId::new(L::NAME, num_readers), routine),
     };
     drop(group);
@@ -476,9 +470,9 @@ fn variants(c: &mut Criterion, op: Op, num_readers: u64) {
 }
 
 fn benchmarks(c: &mut Criterion) {
-    variants(c, Op::ReadUncontended, 0);
+    variants(c, Op::ReadSolo, 0);
+    variants(c, Op::WriteSolo, 0);
     for op in [
-        Op::ReadNoWriter,
         Op::ReadContention,
         Op::WriteContention,
         Op::ReadWork,
