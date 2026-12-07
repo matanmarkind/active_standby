@@ -1,84 +1,94 @@
 # Benchmarks
 
+Each benchmark takes and drops a read guard (`rguard_*`) or a write guard
+(`wguard_*`), in one of 3 categories:
+
+- **Solo**: a single guard, with no other threads using the lock. This is the
+  read or write path's own cost, and the quietest number, so it shows small
+  regressions the other categories hide in noise.
+- **Contention**: a guard while N threads read nonstop and, for reads, 1 more
+  writes nonstop. Every thread takes and drops guards as fast as it can, so this
+  is the lock under maximum contention.
+- **Work**: as contention, but every thread holds each guard and thinks between
+  guards for a simulated time. This is closer to a real read-heavy workload,
+  where the writer writes far less often than readers read.
+
 Run with `cargo bench`. `record.sh` runs bench.yml (16 vCPU ARM) on the current
 branch and saves the results to `records/` as this version's record.
 
-Results from a 16-core x86_64 machine. Each cell is the range of criterion's
-estimates over 4 runs (see `records/bench-*.txt` for every run), to show
-how noisy this machine is: often 10-30% between runs, and
-far more with 14 readers, so only large differences and trends are meaningful.
+## Results
+
+From a 16-core x86_64 machine. Each cell is the range of criterion's estimates
+over 4 runs (see `records/bench-*.txt` for every run), to show how noisy this
+machine is: solo stays within about 10% between runs, while contention and work
+often vary by 2x, so only large differences and trends are meaningful there.
 Each benchmark times only the lock: taking and dropping a guard (including any
 wait for it), and for writes a tiny update.
 [`left-right`](https://crates.io/crates/left-right) is included as a crate with
 the same objectives, which offers `!Sync` read handles.
 
-`rguard_uncontended/*`: a read with no other threads using the lock, the
-baseline cost of a read:
+### Solo
 
-| unsync     | sync     | `left-right` | `parking_lot::RwLock` |
-|------------|----------|--------------|-----------------------|
-| 5.5–5.6 ns | 14–15 ns | 13 ns        | 13–15 ns              |
+| guard    | unsync     | sync     | `left-right` | `parking_lot::RwLock` |
+|----------|------------|----------|--------------|-----------------------|
+| `rguard` | 5.7–6.5 ns | 14–15 ns | 13–14 ns     | 13 ns                 |
+| `wguard` | 43–46 ns   | 24–25 ns | 39–42 ns     | 10 ns                 |
 
-The rest run N background threads reading.
+### Contention
 
-`rguard_no_writer/*`: a read while N threads read nonstop and nothing writes,
-which shows how reads scale with concurrent readers:
+`rguard_contention/*`:
 
-| N readers | unsync   | sync     | `left-right` | `parking_lot::RwLock` |
-|-----------|----------|----------|--------------|-----------------------|
-| 2         | 6–7.2 ns | 15–18 ns | 14 ns        | 253–314 ns            |
-| 14        | 10–13 ns | 25–35 ns | 24–36 ns     | 2.1–41 µs             |
+| N readers | unsync   | sync       | `left-right` | `parking_lot::RwLock` |
+|-----------|----------|------------|--------------|-----------------------|
+| 2         | 25–28 ns | 178–279 ns | 44–60 ns     | 1–1.1 µs              |
+| 14        | 17–50 ns | 37–85 ns   | 59–74 ns     | 3.8–5.4 µs            |
 
-`rguard_contention/*`: a read while N threads read nonstop and 1 more writes
-nonstop, so the lock is under maximum contention:
-
-| N readers | unsync   | sync      | `left-right` | `parking_lot::RwLock` |
-|-----------|----------|-----------|--------------|-----------------------|
-| 2         | 15–20 ns | 76–185 ns | 34–64 ns     | 0.76–1.2 µs           |
-| 14        | 12–25 ns | 55–87 ns  | 56–86 ns     | 3.1–5.6 µs            |
-
-`wguard_contention/*`: a write while N threads read nonstop:
+`wguard_contention/*`:
 
 | N readers | unsync     | sync       | `left-right` | `parking_lot::RwLock` |
 |-----------|------------|------------|--------------|-----------------------|
-| 2         | 305–493 ns | 158–191 ns | 255–319 ns   | 59–80 ns              |
-| 14        | 3.3–4.7 µs | 1.1–1.4 µs | 1.8–2.9 µs   | 2.5–3.4 µs            |
+| 2         | 316–389 ns | 194–227 ns | 352–369 ns   | 51–110 ns             |
+| 14        | 2.4–5.4 µs | 1.2–2 µs   | 2.2–2.4 µs   | 5.1–5.6 µs            |
 
-`rguard_work/*` and `wguard_work/*`: the same, but every thread holds each
-guard and thinks between guards for a simulated time (readers hold 1-2 µs and
-think 1-5 µs, the writer holds 2-10 µs and thinks 10-100 µs), closer to a real
-read-heavy workload. Timing costs an estimated 40 ns of each number, the same
-for every variant.
+### Work
+
+Readers hold 1-2 µs and think 1-5 µs, and the writer holds 2-10 µs and thinks
+10-100 µs. Timing costs an estimated 40 ns of each number, the same for every
+variant.
 
 `rguard_work/*`:
 
-| N readers | unsync   | sync      | `left-right` | `parking_lot::RwLock` |
-|-----------|----------|-----------|--------------|-----------------------|
-| 2         | 31–45 ns | 40–58 ns  | 37–50 ns     | 735–815 ns            |
-| 14        | 54–88 ns | 74–100 ns | 71–105 ns    | 2–3.2 µs              |
+| N readers | unsync    | sync       | `left-right` | `parking_lot::RwLock` |
+|-----------|-----------|------------|--------------|-----------------------|
+| 2         | 44–49 ns  | 55–62 ns   | 52–68 ns     | 0.8–1 µs              |
+| 14        | 70–219 ns | 95–120 ns  | 91–115 ns    | 2.2–2.7 µs            |
 
 `wguard_work/*`:
 
-| N readers | unsync     | sync        | `left-right` | `parking_lot::RwLock` |
-|-----------|------------|-------------|--------------|-----------------------|
-| 2         | 149–184 ns | 134–159 ns  | 155–379 ns   | 2.4–2.6 µs            |
-| 14        | 0.8–2.3 µs | 0.54–5.1 µs | 1–2 µs       | 24–120 µs             |
+| N readers | unsync      | sync        | `left-right` | `parking_lot::RwLock` |
+|-----------|-------------|-------------|--------------|-----------------------|
+| 2         | 179–252 ns  | 150–204 ns  | 175–217 ns   | 2.4–2.6 µs            |
+| 14        | 0.98–13 µs  | 0.58–20 µs  | 1.3–10 µs    | 23–29 µs              |
 
-sync's write with 14 readers varies the most, even within a run. Likely
-because a writer that runs out of spins while it waits for a reader sleeps,
-and on Linux even a short sleep takes about 50 µs, while most writes take about
-1 µs. Not yet verified.
+With 14 readers, unsync, sync and `left-right` writes each took 1-2 µs in 3
+runs and 10-20 µs in the other, all in the same run, while the plain `RwLock`
+didn't change. Not yet explained.
 
-Unsync, sync and `left-right` reads never wait on the writer, so with work they
-stay within about 100 ns while a plain `RwLock`'s readers wait out the writer's
-holds, and its writer waits out every reader's. Without a writer, they also
-scale with readers, since readers rarely share a cache line, while a plain
-`RwLock`'s readers all contend on one lock word. Unsync's reads are the
-cheapest when they do almost no work; with work, all three are within a few
-tens of ns of each other. Under maximum contention the price is paid by the
-writer, which must apply every update twice and wait for readers to leave the
-table it is about to update. Sync reads pay a few ns for their reader count
-(and a fence, see "Loom" in the crate README).
+### Takeaways
+
+Unsync, sync and `left-right` reads never wait on the writer, so they stay
+within tens of ns under contention and about 100 ns with work, while a plain
+`RwLock`'s readers wait out the writer and contend on one lock word, costing
+µs. Unsync's reads are the cheapest, about 6 ns solo; sync's pay for finding
+their thread's shard and for an RMW (and a fence, see "Loom" in the crate
+README), but with work all three are within a few tens of ns of each other.
+
+The price is paid by the writer, which applies every update twice and waits for
+readers to leave the table it is about to update. Solo, that makes a write
+2.5-4.5x a plain `RwLock`'s. Under contention it depends on N: with 2 readers
+a plain `RwLock`'s writer is cheapest, with 14 it is the most expensive. With
+work, a plain `RwLock`'s writer waits out every reader's hold, so
+active_standby's writer is about 10x cheaper.
 
 ## Why keep unsync?
 

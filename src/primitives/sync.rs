@@ -342,7 +342,7 @@ impl<T> AsLock<T> {
             // TODO: Once loom models SeqCst accesses
             // (https://github.com/tokio-rs/loom/issues/180), switch both
             // halves of this handshake, and unsync's, to SeqCst accesses and
-            // drop the fences. Measure `rguard_uncontended/sync` before and
+            // drop the fences. Measure `rguard_solo/sync` before and
             // after: the fence cost about 3 ns per read here (11 -> 14 ns),
             // within this machine's noise for contended reads.
             //
