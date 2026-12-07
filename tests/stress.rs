@@ -191,11 +191,15 @@ impl<H: Handle> Thread<H> {
         // Taken under the writer lock, so that no other swap comes between it
         // and this one.
         let guard = self.handle.read();
+        // And one through the spare's own reader, so that the next write waits
+        // on two readers, which other threads' reads only sometimes add.
+        let spare_guard = spare.read();
         let value = *guard;
         write_guard.add_one();
         write_guard.add_one();
         let written = *write_guard;
         drop(write_guard);
+        drop(spare_guard);
         self.shared.writes.fetch_add(1, Ordering::Relaxed);
         assert_eq!(*guard, value, "the swap changed a guard's table");
         self.floor = wrote(saw(self.floor, value), written);
