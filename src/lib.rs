@@ -60,7 +60,8 @@
 //!
 //! For unsync, see the example on [`unsync::AsLockHandle`]. For collections,
 //! see [`sync::collections`] and [`unsync::collections`], and to build your own,
-//! [`generate_sync_aslock!`] and [`generate_unsync_aslockhandle!`].
+//! [`generate_sync_aslock!`] or [`generate_unsync_aslockhandle!`], with
+//! [`forward_to_tables!`].
 //!
 //! ## Testing code that uses `active_standby`
 //!

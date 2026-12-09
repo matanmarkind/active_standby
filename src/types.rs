@@ -592,3 +592,22 @@ pub trait UpdateTables<'a, T, R> {
     /// not be kept in a single list.
     fn apply_second(self, table: &mut T);
 }
+
+/// The update behind `update_tables_with`.
+pub(crate) struct WithArgs<A, F> {
+    pub(crate) args: A,
+    pub(crate) update: F,
+}
+
+impl<'a, T, A, R, F> UpdateTables<'a, T, R> for WithArgs<A, F>
+where
+    A: Clone,
+    F: Fn(&mut T, A) -> R,
+{
+    fn apply_first(&mut self, table: &'a mut T) -> R {
+        (self.update)(table, self.args.clone())
+    }
+    fn apply_second(self, table: &mut T) {
+        (self.update)(table, self.args);
+    }
+}
