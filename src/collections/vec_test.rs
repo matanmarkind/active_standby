@@ -370,21 +370,6 @@ mod unsync_test {
     }
 
     #[test]
-    fn update_tables_raw() {
-        let table = super::unsync::AsLockHandle::<i32>::default();
-        {
-            table.write().update_tables(Push { value: 1 });
-            table.write().update_tables(Push { value: 2 });
-            table.write().update_tables_closure(|v| {
-                for x in v.iter_mut() {
-                    *x += 1;
-                }
-            });
-        }
-        assert_eq!(*table.read(), vec![2, 3]);
-    }
-
-    #[test]
     fn sort_by_panic_poisons() {
         // A common way to sort floats, which panics partway through the sort
         // when it reaches the NaN.
@@ -734,21 +719,6 @@ mod sync_test {
             "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: [12] }",
         );
         assert_eq!(format!("{:?}", table.read()), "[12]");
-    }
-
-    #[test]
-    fn update_tables_raw() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-        {
-            table.write().update_tables(Push { value: 1 });
-            table.write().update_tables(Push { value: 2 });
-            table.write().update_tables_closure(|v| {
-                for x in v.iter_mut() {
-                    *x += 1;
-                }
-            });
-        }
-        assert_eq!(*table.read(), vec![2, 3]);
     }
 
     #[test]

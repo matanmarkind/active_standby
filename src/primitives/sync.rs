@@ -657,19 +657,18 @@ impl<T> AsLockWriteGuard<'_, T> {
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
     ) -> R {
-        // Poisoned until the update returns (see `Writer::poisoned`). Once
-        // poisoned it stays so, even if the caller caught the panic and kept
-        // using this guard, or the guard would publish a half-updated table.
-        assert!(!self.writer.poisoned, "{POISONED}");
-        self.writer.poisoned = true;
-        let res = update(&mut self.data);
-        self.writer.poisoned = false;
+        WriteGuard::update_tables_closure(self, update)
+    }
+}
 
-        self.writer.ops_to_replay.push(Box::new(move |table| {
-            update(table);
-        }));
+impl<T> WriteGuard for AsLockWriteGuard<'_, T> {
+    type Table = T;
 
-        res
+    fn update_tables<'a, R>(
+        &'a mut self,
+        update: impl UpdateTables<'a, T, R> + 'static + Send,
+    ) -> R {
+        AsLockWriteGuard::update_tables(self, update)
     }
 }
 

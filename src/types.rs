@@ -592,3 +592,93 @@ pub trait UpdateTables<'a, T, R> {
     /// not be kept in a single list.
     fn apply_second(self, table: &mut T);
 }
+
+/// The write guard of either flavor, so that the updates a table supports can
+/// be written once, for both, as a trait with a blanket impl:
+///
+/// ```
+/// use active_standby::{WriteGuard, sync, unsync};
+/// use std::collections::HashMap;
+///
+/// #[derive(Clone, Default)]
+/// pub struct Scores {
+///     pub total: u64,
+///     by_player: HashMap<String, u64>,
+/// }
+///
+/// impl Scores {
+///     fn add(&mut self, player: String, points: u64) {
+///         self.total += points;
+///         *self.by_player.entry(player).or_default() += points;
+///     }
+/// }
+///
+/// pub trait ScoresWriteGuardExt: WriteGuard<Table = Scores> {
+///     fn add(&mut self, player: String, points: u64) {
+///         self.update_tables_with((player, points), |scores, (player, points)| {
+///             scores.add(player, points);
+///         });
+///     }
+/// }
+///
+/// impl<G: WriteGuard<Table = Scores>> ScoresWriteGuardExt for G {}
+///
+/// let lock = sync::AsLock::<Scores>::default();
+/// lock.write().add("a".to_string(), 2);
+/// assert_eq!(lock.read().total, 2);
+///
+/// let handle = unsync::AsLockHandle::<Scores>::default();
+/// handle.write().add("b".to_string(), 3);
+/// assert_eq!(handle.read().total, 3);
+/// ```
+pub trait WriteGuard {
+    /// The type of the tables this guard updates.
+    type Table;
+
+    /// See [`sync::AsLockWriteGuard::update_tables`](crate::sync::AsLockWriteGuard::update_tables).
+    fn update_tables<'a, R>(
+        &'a mut self,
+        update: impl UpdateTables<'a, Self::Table, R> + 'static + Send,
+    ) -> R;
+
+    /// See [`sync::AsLockWriteGuard::update_tables_closure`](crate::sync::AsLockWriteGuard::update_tables_closure).
+    fn update_tables_closure<R>(
+        &mut self,
+        update: impl Fn(&mut Self::Table) -> R + 'static + Send,
+    ) -> R {
+        self.update_tables_with((), move |table, ()| update(table))
+    }
+
+    /// Like `update_tables_closure`, but `update` also takes `args` by value:
+    /// cloned for the first table and moved into the second, so that `update`
+    /// can consume them (e.g. `Vec::push`) with one clone rather than two.
+    fn update_tables_with<A, R>(
+        &mut self,
+        args: A,
+        update: impl Fn(&mut Self::Table, A) -> R + 'static + Send,
+    ) -> R
+    where
+        A: 'static + Clone + Send,
+    {
+        self.update_tables(WithArgs { args, update })
+    }
+}
+
+struct WithArgs<A, F> {
+    args: A,
+    update: F,
+}
+
+impl<'a, T, A, R, F> UpdateTables<'a, T, R> for WithArgs<A, F>
+where
+    A: Clone,
+    F: Fn(&mut T, A) -> R,
+{
+    fn apply_first(&mut self, table: &'a mut T) -> R {
+        (self.update)(table, self.args.clone())
+    }
+
+    fn apply_second(self, table: &mut T) {
+        (self.update)(table, self.args);
+    }
+}

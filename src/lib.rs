@@ -13,7 +13,7 @@
 //!    difference in practice is tiny.
 //! 2. Primitives vs Collections - The crate offers prebuilt collections (e.g.
 //!    `AsVec`) for common data types. Alternatively you can wrap any data using
-//!    the primitives (and generate macros) yourself.
+//!    the primitives yourself.
 //!
 //! The cost of minimizing contention is:
 //! 1. Memory - There are 2 copies of the data, so that one will always be free.
@@ -59,8 +59,8 @@
 //! ```
 //!
 //! For unsync, see the example on [`unsync::AsLockHandle`]. For collections,
-//! see [`sync::collections`] and [`unsync::collections`], and to build your own,
-//! [`generate_sync_aslock!`] and [`generate_unsync_aslockhandle!`].
+//! see [`sync::collections`] and [`unsync::collections`], and to give your own
+//! table's write guard methods, [`WriteGuard`].
 //!
 //! ## Testing code that uses `active_standby`
 //!
@@ -77,13 +77,12 @@
 //! inside `loom::model`, and depend on loom 0.7, the version `active_standby`
 //! uses, so that both share one loom.
 
-mod macros;
 pub(crate) mod types;
 
 mod collections;
 mod primitives;
 
-pub use crate::types::UpdateTables;
+pub use crate::types::{UpdateTables, WriteGuard};
 
 #[cfg(any(loom, miri))]
 #[doc(hidden)]
@@ -91,15 +90,16 @@ pub mod coverage;
 
 pub mod unsync {
 
-    /// Premade structs which wrap standard collection in the active standby
-    /// model. This allows for the API to match `RwLock<T>` while under the hood
-    /// the active standby model works its magic. `AsLockReadGuard` is generic
-    /// since only writes require a special API for `active_standby`.
+    /// The standard collections as tables, with methods such as `push` on
+    /// their write guards from each collection's `*WriteGuardExt` trait. The
+    /// trait must be imported: without it, the guard's `Deref` finds the
+    /// table's own method, and rustc reports a missing `DerefMut` rather than
+    /// suggesting the import.
     ///
     /// # Example
     ///
     /// ```
-    /// use active_standby::unsync::collections::AsVecHandle;
+    /// use active_standby::unsync::collections::{AsVecHandle, VecWriteGuardExt};
     /// use std::thread;
     ///
     /// let table = AsVecHandle::default();
@@ -136,20 +136,26 @@ pub mod unsync {
         pub use crate::collections::vec::unsync::{
             AsLockHandle as AsVecHandle, AsLockWriteGuard as AsVecWriteGuard,
         };
+        #[doc(inline)]
+        pub use crate::collections::{
+            btreemap::BTreeMapWriteGuardExt, btreeset::BTreeSetWriteGuardExt,
+            hashmap::HashMapWriteGuardExt, hashset::HashSetWriteGuardExt, vec::VecWriteGuardExt,
+        };
     }
     pub use crate::primitives::unsync::{AsLockHandle, AsLockReadGuard, AsLockWriteGuard};
 }
 
 pub mod sync {
-    /// Premade structs which wrap standard collection in the active standby
-    /// model. This allows for the API to match `RwLock<T>` while under the hood
-    /// the active standby model works its magic. `AsLockReadGuard` is generic
-    /// since only writes require a special API for `active_standby`.
+    /// The standard collections as tables, with methods such as `push` on
+    /// their write guards from each collection's `*WriteGuardExt` trait. The
+    /// trait must be imported: without it, the guard's `Deref` finds the
+    /// table's own method, and rustc reports a missing `DerefMut` rather than
+    /// suggesting the import.
     ///
     /// # Example
     ///
     /// ```
-    /// use active_standby::sync::collections::AsVec;
+    /// use active_standby::sync::collections::{AsVec, VecWriteGuardExt};
     /// use std::sync::Arc;
     /// use std::thread;
     ///
@@ -186,6 +192,11 @@ pub mod sync {
         #[doc(inline)]
         pub use crate::collections::vec::sync::{
             AsLock as AsVec, AsLockWriteGuard as AsVecWriteGuard,
+        };
+        #[doc(inline)]
+        pub use crate::collections::{
+            btreemap::BTreeMapWriteGuardExt, btreeset::BTreeSetWriteGuardExt,
+            hashmap::HashMapWriteGuardExt, hashset::HashSetWriteGuardExt, vec::VecWriteGuardExt,
         };
     }
     pub use crate::primitives::sync::{AsLock, AsLockReadGuard, AsLockWriteGuard};
