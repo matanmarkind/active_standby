@@ -160,16 +160,6 @@ macro_rules! generate_unsync_aslockhandle {
     }
 }
 
-/// Renamed to `generate_unsync_aslockhandle` in 3.0.0, along with the
-/// `lockless` module (now `unsync`).
-#[deprecated(since = "3.0.0", note = "renamed to `generate_unsync_aslockhandle`")]
-#[macro_export]
-macro_rules! generate_lockless_aslockhandle {
-    ($($tokens:tt)*) => {
-        $crate::generate_unsync_aslockhandle!($($tokens)*);
-    };
-}
-
 /// Generates an `AsLock` and guards wrapping a specific type, so you can add
 /// methods such as `push` to the write guard instead of calling
 /// `update_tables`. This is how `sync::collections` are built, and it's
