@@ -2,3 +2,4 @@
 Cargo.lock
 /.bin
 __pycache__/
+*.swp
