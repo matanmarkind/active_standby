@@ -134,11 +134,11 @@ pub mod unsync {
             AsLockHandle as AsHashSetHandle, AsLockWriteGuard as AsHashSetWriteGuard,
         };
         #[doc(inline)]
-        pub use crate::collections::vec::VecWriteGuardExt;
-        #[doc(inline)]
         pub use crate::collections::vec::unsync::{
             AsLockHandle as AsVecHandle, AsLockWriteGuard as AsVecWriteGuard,
         };
+        #[doc(inline)]
+        pub use crate::collections::{hashmap::HashMapWriteGuardExt, vec::VecWriteGuardExt};
     }
     pub use crate::primitives::unsync::{AsLockHandle, AsLockReadGuard, AsLockWriteGuard};
 }
@@ -188,11 +188,11 @@ pub mod sync {
             AsLock as AsHashSet, AsLockWriteGuard as AsHashSetWriteGuard,
         };
         #[doc(inline)]
-        pub use crate::collections::vec::VecWriteGuardExt;
-        #[doc(inline)]
         pub use crate::collections::vec::sync::{
             AsLock as AsVec, AsLockWriteGuard as AsVecWriteGuard,
         };
+        #[doc(inline)]
+        pub use crate::collections::{hashmap::HashMapWriteGuardExt, vec::VecWriteGuardExt};
     }
     pub use crate::primitives::sync::{AsLock, AsLockReadGuard, AsLockWriteGuard};
 }
