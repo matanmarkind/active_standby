@@ -70,6 +70,6 @@ pub mod sync {
     pub type AsLockWriteGuard<'w, K, V> = crate::sync::AsLockWriteGuard<'w, BTreeMap<K, V>>;
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 #[path = "btreemap_test.rs"]
 mod test;

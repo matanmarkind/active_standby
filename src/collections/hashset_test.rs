@@ -1,316 +1,87 @@
 use super::*;
-use std::fmt::Debug;
-use std::hash::Hash;
+use crate::collections::model::*;
+use proptest::collection::hash_set;
+use proptest::prelude::*;
+use proptest::strategy::Union;
 
-/// Asserts that the two tables are identical as far as a reader could tell:
-/// the same elements, iterated in the same order, and the same capacity.
-/// `HashSet`'s `==` ignores order, so the elements are compared as lists in
-/// iteration order. Tables with different hashers tend to iterate in
-/// different orders, so this catches those too, though not on every run.
-#[track_caller]
-fn assert_identical<T: Eq + Hash + Debug>(active: &HashSet<T>, standby: &HashSet<T>) {
-    assert_eq!(
-        standby.iter().collect::<Vec<_>>(),
-        active.iter().collect::<Vec<_>>(),
-        "the two tables diverged (standby, then active)"
-    );
-    assert_eq!(
-        standby.capacity(),
-        active.capacity(),
-        "the two tables' capacities diverged (standby, then active)"
-    );
+#[derive(Clone, Debug)]
+enum HashSetOp {
+    Clear,
+    ShrinkToFit,
+    Reserve(usize),
+    Insert(u8),
+    Replace(u8),
+    Remove(u8),
+    Take(u8),
+    Retain,
+    Drain,
 }
 
-mod unsync_test {
-    use super::*;
-    use maplit::*;
-    use more_asserts::*;
-
-    /// Checks that both tables equal `expected`, and that they are identical
-    /// to each other (see `assert_identical`).
-    #[track_caller]
-    fn assert_tables_eq<T: Eq + Hash + Debug>(
-        table: &unsync::AsLockHandle<T>,
-        expected: &HashSet<T>,
-    ) {
-        assert_eq!(*table.read(), *expected);
-        table.compare_tables(assert_identical);
-    }
-
-    #[test]
-    fn insert_and_replace() {
-        let expected = hashset! {
-            "hello",
-            "world",
-        };
-
-        let table = unsync::AsLockHandle::new(expected.clone());
-        table.write().replace("world");
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn clear() {
-        let table = unsync::AsLockHandle::new(hashset! {
-            "hello" ,
-            "world",
-        });
-        table.write().clear();
-
-        assert!(table.read().is_empty());
-        assert!(table.write().is_empty());
-        assert!(table.read().is_empty());
-    }
-
-    #[test]
-    fn remove_and_take() {
-        let expected = hashset! {
-            "hello",
-        };
-
-        let table = unsync::AsLockHandle::<&str>::new(std::collections::HashSet::new());
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            wg.insert("I");
-            assert!(wg.remove("world"));
-            assert_eq!(wg.take("I"), Some("I"));
-            assert_eq!(wg.take("I"), None);
-            assert_eq!(*wg, expected);
+impl Op<HashSet<u8>> for HashSetOp {
+    fn apply(&self, guard: &mut impl Guard<HashSet<u8>>, model: &mut HashSet<u8>) {
+        match *self {
+            HashSetOp::Clear => {
+                guard.clear();
+                model.clear();
+            }
+            HashSetOp::ShrinkToFit => {
+                guard.shrink_to_fit();
+                model.shrink_to_fit();
+            }
+            HashSetOp::Reserve(additional) => {
+                guard.reserve(additional);
+                model.reserve(additional);
+            }
+            HashSetOp::Insert(element) => assert_eq!(guard.insert(element), model.insert(element)),
+            HashSetOp::Replace(element) => {
+                assert_eq!(guard.replace(element), model.replace(element));
+            }
+            HashSetOp::Remove(element) => assert_eq!(guard.remove(element), model.remove(&element)),
+            HashSetOp::Take(element) => assert_eq!(guard.take(element), model.take(&element)),
+            HashSetOp::Retain => {
+                guard.retain(|element| element % 2 == 0);
+                model.retain(|element| element % 2 == 0);
+            }
+            HashSetOp::Drain => assert_eq!(
+                guard.drain().collect::<Vec<_>>(),
+                model.drain().collect::<Vec<_>>()
+            ),
         }
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn shrink_to_fit_and_reserve() {
-        let table = unsync::AsLockHandle::<&str>::new(std::collections::HashSet::new());
-        let initial_capacity;
-        let additional = 10;
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            wg.shrink_to_fit();
-            initial_capacity = wg.capacity();
-            wg.reserve(additional);
-            assert_ge!(wg.capacity(), initial_capacity + additional);
-        }
-
-        assert_ge!(table.read().capacity(), initial_capacity + additional);
-        assert_ge!(table.write().capacity(), initial_capacity + additional);
-        assert_ge!(table.read().capacity(), initial_capacity + additional);
-        assert_tables_eq(
-            &table,
-            &hashset! {
-                "hello",
-                "world",
-            },
-        );
-    }
-
-    #[test]
-    fn retain() {
-        let table = unsync::AsLockHandle::new(hashset! {
-            "hello",
-            "world",
-            "my",
-            "name",
-            "is",
-            "joe",
-        });
-        table.write().retain(|&k| k.len() > 2);
-        assert_tables_eq(
-            &table,
-            &hashset! {
-                "joe",
-                "world",
-                "hello",
-                "name",
-            },
-        );
-    }
-
-    #[test]
-    fn drain() {
-        let expected = hashset! {
-            "hello" ,
-            "world",
-        };
-
-        let table = unsync::AsLockHandle::new(expected.clone());
-        assert_eq!(
-            table
-                .write()
-                .drain()
-                .collect::<std::collections::HashSet<_>>(),
-            expected
-        );
-
-        assert!(table.read().is_empty());
-        assert!(table.write().is_empty());
-        assert!(table.read().is_empty());
-    }
-
-    #[test]
-    fn debug_str() {
-        let table = unsync::AsLockHandle::<i32>::default();
-        table.write().insert(12);
-
-        assert_eq!(
-            format!("{table:?}"),
-            "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12} }"
-        );
-        assert_eq!(
-            format!("{:?}", table.write()),
-            "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: {12} }",
-        );
-        assert_eq!(format!("{:?}", table.read()), "{12}");
     }
 }
 
-mod sync_test {
-    use super::*;
-    use maplit::*;
-    use more_asserts::*;
-    use std::sync::Arc;
+fn op() -> impl Strategy<Value = HashSetOp> {
+    Union::new([
+        Just(HashSetOp::Clear).boxed(),
+        Just(HashSetOp::ShrinkToFit).boxed(),
+        SIZE.prop_map(HashSetOp::Reserve).boxed(),
+        KEY.prop_map(HashSetOp::Insert).boxed(),
+        KEY.prop_map(HashSetOp::Replace).boxed(),
+        KEY.prop_map(HashSetOp::Remove).boxed(),
+        KEY.prop_map(HashSetOp::Take).boxed(),
+        Just(HashSetOp::Retain).boxed(),
+        Just(HashSetOp::Drain).boxed(),
+    ])
+}
 
-    /// Checks that both tables equal `expected`, and that they are identical
-    /// to each other (see `assert_identical`).
-    #[track_caller]
-    fn assert_tables_eq<T: Eq + Hash + Debug>(table: &sync::AsLock<T>, expected: &HashSet<T>) {
-        assert_eq!(*table.read(), *expected);
-        table.compare_tables(assert_identical);
-    }
-
-    #[test]
-    fn insert_and_replace() {
-        let expected = hashset! {
-            "hello",
-            "world",
-        };
-
-        let table = sync::AsLock::new(expected.clone());
-        table.write().replace("world");
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn clear() {
-        let table = Arc::new(sync::AsLock::new(hashset! {
-            "hello" ,
-            "world",
-        }));
-        table.write().clear();
-
-        assert!(table.read().is_empty());
-        assert!(table.write().is_empty());
-        assert!(table.read().is_empty());
-    }
-
-    #[test]
-    fn remove_and_take() {
-        let expected = hashset! {
-            "hello",
-        };
-
-        let table = sync::AsLock::<&str>::new(std::collections::HashSet::new());
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            wg.insert("I");
-            assert!(wg.remove("world"));
-            assert_eq!(wg.take("I"), Some("I"));
-            assert_eq!(wg.take("I"), None);
-            assert_eq!(*wg, expected);
-        }
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn shrink_to_fit_and_reserve() {
-        let table = sync::AsLock::<&str>::new(std::collections::HashSet::new());
-        let initial_capacity;
-        let additional = 10;
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            wg.shrink_to_fit();
-            initial_capacity = wg.capacity();
-            wg.reserve(additional);
-            assert_ge!(wg.capacity(), initial_capacity + additional);
-        }
-
-        assert_ge!(table.read().capacity(), initial_capacity + additional);
-        assert_ge!(table.write().capacity(), initial_capacity + additional);
-        assert_ge!(table.read().capacity(), initial_capacity + additional);
-        assert_tables_eq(
-            &table,
-            &hashset! {
-                "hello",
-                "world",
-            },
-        );
-    }
-
-    #[test]
-    fn retain() {
-        let table = sync::AsLock::new(hashset! {
-            "hello",
-            "world",
-            "my",
-            "name",
-            "is",
-            "joe",
-        });
-        table.write().retain(|&k| k.len() > 2);
-        assert_tables_eq(
-            &table,
-            &hashset! {
-                "joe",
-                "world",
-                "hello",
-                "name",
-            },
-        );
-    }
-
-    #[test]
-    fn drain() {
-        let expected = hashset! {
-            "hello" ,
-            "world",
-        };
-
-        let table = sync::AsLock::new(expected.clone());
+/// The same elements, iterated in the same order, and the same capacity.
+/// `HashSet`'s `==` ignores order, so the elements are compared as lists.
+impl Table for HashSet<u8> {
+    fn assert_matches(&self, model: &Self) {
         assert_eq!(
-            table
-                .write()
-                .drain()
-                .collect::<std::collections::HashSet<_>>(),
-            expected
+            self.iter().collect::<Vec<_>>(),
+            model.iter().collect::<Vec<_>>()
         );
-
-        assert!(table.read().is_empty());
-        assert!(table.write().is_empty());
-        assert!(table.read().is_empty());
+        assert_eq!(self.capacity(), model.capacity(), "capacity");
     }
+}
 
-    #[test]
-    fn debug_str() {
-        let table = sync::AsLock::<i32>::default();
-        table.write().insert(12);
+#[test]
+fn unsync_matches_model() {
+    check(unsync::AsLockHandle::new, hash_set(KEY, SIZE), op());
+}
 
-        assert_eq!(
-            format!("{table:?}"),
-            "AsLock { num_ops_to_replay: 1, standby_table: {12}, active_table: {12} }",
-        );
-        assert_eq!(
-            format!("{:?}", table.write()),
-            "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: {12} }",
-        );
-        assert_eq!(format!("{:?}", table.read()), "{12}");
-    }
+#[test]
+fn sync_matches_model() {
+    check(sync::AsLock::new, hash_set(KEY, SIZE), op());
 }

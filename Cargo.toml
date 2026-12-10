@@ -16,8 +16,8 @@ exclude = ["benches/records/*", "tests/bench_record.rs"]
 parking_lot = "0.13"
 
 [dev-dependencies]
-maplit = "1.0.2"
 more-asserts = "0.2.1"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 static_assertions = "1.1.0"
 left-right = "0.11.8"
 # Default features pull in rayon and plotters, which we don't need: analysis
@@ -49,10 +49,6 @@ debug = "line-tables-only"
 
 [target.'cfg(loom)'.dependencies]
 loom = "0.7.3"
-
-# Generates the larger loom models in tests/loom.rs.
-[target.'cfg(loom)'.dev-dependencies]
-proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
