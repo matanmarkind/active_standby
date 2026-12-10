@@ -96,6 +96,6 @@ pub mod sync {
     pub type AsLockWriteGuard<'w, K, V> = crate::sync::AsLockWriteGuard<'w, HashMap<K, V>>;
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 #[path = "hashmap_test.rs"]
 mod test;
