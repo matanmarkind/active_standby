@@ -1,316 +1,89 @@
 use super::*;
-use std::fmt::Debug;
+use crate::collections::model::*;
+use proptest::collection::btree_map;
+use proptest::prelude::*;
+use proptest::strategy::Union;
 
-/// Asserts that the two tables are identical as far as a reader could tell.
-/// `BTreeMap`'s `==` compares the entries in sorted order, which is the order
-/// readers iterate in, and a `BTreeMap` has no capacity, so `==` covers it all.
-#[track_caller]
-fn assert_identical<K: PartialEq + Debug, V: PartialEq + Debug>(
-    active: &BTreeMap<K, V>,
-    standby: &BTreeMap<K, V>,
-) {
-    assert_eq!(
-        standby, active,
-        "the two tables diverged (standby, then active)"
+#[derive(Clone, Debug)]
+enum BTreeMapOp {
+    Insert(u8, i32),
+    Clear,
+    Remove(u8),
+    RemoveEntry(u8),
+    Append(BTreeMap<u8, i32>),
+    Retain,
+}
+
+impl Op<BTreeMap<u8, i32>> for BTreeMapOp {
+    fn apply(self, guard: &mut impl Guard<BTreeMap<u8, i32>>, model: &mut BTreeMap<u8, i32>) {
+        match self {
+            BTreeMapOp::Insert(key, value) => {
+                assert_eq!(guard.insert(key, value), model.insert(key, value));
+            }
+            BTreeMapOp::Clear => {
+                guard.clear();
+                model.clear();
+            }
+            BTreeMapOp::Remove(key) => assert_eq!(guard.remove(key), model.remove(&key)),
+            BTreeMapOp::RemoveEntry(key) => {
+                assert_eq!(guard.remove_entry(key), model.remove_entry(&key));
+            }
+            BTreeMapOp::Append(mut other) => {
+                guard.append(other.clone());
+                model.append(&mut other);
+            }
+            BTreeMapOp::Retain => {
+                guard.retain(retain_entry);
+                model.retain(retain_entry);
+            }
+        }
+    }
+}
+
+/// `BTreeMap`'s `==` compares the entries in the order readers iterate in, and
+/// a `BTreeMap` has no capacity, so `==` covers all a reader could tell.
+impl Table for BTreeMap<u8, i32> {
+    fn assert_matches(&self, model: &Self) {
+        assert_eq!(self, model);
+    }
+}
+
+/// Changes each value as well as filtering, so that the change must reach
+/// both tables.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "`retain` passes keys by reference"
+)]
+fn retain_entry(_key: &u8, value: &mut i32) -> bool {
+    *value += 1;
+    *value % 2 == 0
+}
+
+fn op() -> impl Strategy<Value = BTreeMapOp> {
+    Union::new([
+        (KEY, ELEMENT)
+            .prop_map(|(key, value)| BTreeMapOp::Insert(key, value))
+            .boxed(),
+        Just(BTreeMapOp::Clear).boxed(),
+        KEY.prop_map(BTreeMapOp::Remove).boxed(),
+        KEY.prop_map(BTreeMapOp::RemoveEntry).boxed(),
+        btree_map(KEY, ELEMENT, SIZE)
+            .prop_map(BTreeMapOp::Append)
+            .boxed(),
+        Just(BTreeMapOp::Retain).boxed(),
+    ])
+}
+
+#[test]
+fn unsync_matches_model() {
+    check(
+        unsync::AsLockHandle::new,
+        btree_map(KEY, ELEMENT, SIZE),
+        op(),
     );
 }
 
-mod unsync_test {
-    use super::*;
-    use maplit::*;
-
-    /// Checks that both tables equal `expected`, and that they are identical
-    /// to each other (see `assert_identical`).
-    #[track_caller]
-    fn assert_tables_eq<K: PartialEq + Debug, V: PartialEq + Debug>(
-        table: &unsync::AsLockHandle<K, V>,
-        expected: &BTreeMap<K, V>,
-    ) {
-        assert_eq!(*table.read(), *expected);
-        table.compare_tables(assert_identical);
-    }
-
-    #[test]
-    fn insert() {
-        let expected = btreemap! {
-            "hello" => 1,
-            "world" => 2,
-        };
-
-        let table = unsync::AsLockHandle::<&str, i32>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello", 1);
-            wg.insert("world", 2);
-            assert_eq!(*wg, expected);
-        }
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn clear() {
-        let table = unsync::AsLockHandle::<&str, i32>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello", 1);
-            wg.insert("world", 2);
-            wg.clear();
-        }
-
-        assert!(table.read().is_empty());
-        assert!(table.write().is_empty());
-        assert!(table.read().is_empty());
-    }
-
-    #[test]
-    fn remove() {
-        let expected = btreemap! {
-            "hello" => 1,
-        };
-
-        let table = unsync::AsLockHandle::<&str, i32>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello", 1);
-            wg.insert("world", 2);
-            assert_eq!(wg.remove("world"), Some(2));
-            assert_eq!(*wg, expected);
-        }
-
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn remove_entry() {
-        let expected = btreemap! {
-            "hello" => 1,
-        };
-
-        let table = unsync::AsLockHandle::<&str, i32>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello", 1);
-            wg.insert("world", 2);
-            assert_eq!(wg.remove_entry("world"), Some(("world", 2)));
-            assert_eq!(*wg, expected);
-        }
-
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn append() {
-        let expected = btreemap! {
-            "hello" => 1,
-            "world" => 2,
-            "name's" => 3,
-            "joe" => 4,
-        };
-
-        let table = unsync::AsLockHandle::<&str, i32>::default();
-        {
-            let map1 = btreemap! {
-                "hello" => 1,
-                "world" => 2,
-            };
-            let map2 = btreemap! {
-                "name's" => 3,
-                "joe" => 4,
-            };
-            let mut wg = table.write();
-            wg.append(map1);
-            wg.append(map2);
-            assert_eq!(*wg, expected);
-        }
-
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn retain() {
-        let table = unsync::AsLockHandle::new(btreemap! {
-            "hello" => 1,
-            "world" => 2,
-            "name's" => 3,
-            "joe" => 4,
-        });
-        table.write().retain(|k, v| k == &"hello" || *v % 2 == 0);
-        assert_tables_eq(
-            &table,
-            &btreemap! {
-                "hello" => 1,
-                "world" => 2,
-                "joe" => 4,
-            },
-        );
-    }
-
-    #[test]
-    fn debug_str() {
-        let table = unsync::AsLockHandle::<i32, i32>::default();
-        {
-            table.write().insert(12, -1);
-        }
-
-        assert_eq!(
-            format!("{table:?}"),
-            "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12: -1} }",
-        );
-        assert_eq!(
-            format!("{:?}", table.write()),
-            "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: {12: -1} }",
-        );
-        assert_eq!(format!("{:?}", table.read()), "{12: -1}");
-    }
-}
-
-mod sync_test {
-    use super::*;
-    use maplit::*;
-    use std::sync::Arc;
-
-    /// Checks that both tables equal `expected`, and that they are identical
-    /// to each other (see `assert_identical`).
-    #[track_caller]
-    fn assert_tables_eq<K: PartialEq + Debug, V: PartialEq + Debug>(
-        table: &sync::AsLock<K, V>,
-        expected: &BTreeMap<K, V>,
-    ) {
-        assert_eq!(*table.read(), *expected);
-        table.compare_tables(assert_identical);
-    }
-
-    #[test]
-    fn insert() {
-        let expected = btreemap! {
-            "hello" => 1,
-            "world" => 2,
-        };
-
-        let table = Arc::new(sync::AsLock::<&str, i32>::default());
-        {
-            let mut wg = table.write();
-            wg.insert("hello", 1);
-            wg.insert("world", 2);
-            assert_eq!(*wg, expected);
-        }
-
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn clear() {
-        let table = Arc::new(sync::AsLock::<&str, i32>::default());
-        {
-            let mut wg = table.write();
-            wg.insert("hello", 1);
-            wg.insert("world", 2);
-            wg.clear();
-        }
-
-        assert!(table.read().is_empty());
-        assert!(table.write().is_empty());
-        assert!(table.read().is_empty());
-    }
-
-    #[test]
-    fn remove() {
-        let expected = btreemap! {
-            "hello" => 1,
-        };
-
-        let table = Arc::new(sync::AsLock::<&str, i32>::default());
-        {
-            let mut wg = table.write();
-            wg.insert("hello", 1);
-            wg.insert("world", 2);
-            assert_eq!(wg.remove("world"), Some(2));
-            assert_eq!(*wg, expected);
-        }
-
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn remove_entry() {
-        let expected = btreemap! {
-            "hello" => 1,
-        };
-
-        let table = Arc::new(sync::AsLock::<&str, i32>::default());
-        {
-            let mut wg = table.write();
-            wg.insert("hello", 1);
-            wg.insert("world", 2);
-            assert_eq!(wg.remove_entry("world"), Some(("world", 2)));
-            assert_eq!(*wg, expected);
-        }
-
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn append() {
-        let expected = btreemap! {
-            "hello" => 1,
-            "world" => 2,
-            "name's" => 3,
-            "joe" => 4,
-        };
-
-        let table = Arc::new(sync::AsLock::<&str, i32>::default());
-        {
-            let map1 = btreemap! {
-                "hello" => 1,
-                "world" => 2,
-            };
-            let map2 = btreemap! {
-                "name's" => 3,
-                "joe" => 4,
-            };
-            let mut wg = table.write();
-            wg.append(map1);
-            wg.append(map2);
-            assert_eq!(*wg, expected);
-        }
-
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn retain() {
-        let table = sync::AsLock::new(btreemap! {
-            "hello" => 1,
-            "world" => 2,
-            "name's" => 3,
-            "joe" => 4,
-        });
-        table.write().retain(|k, v| k == &"hello" || *v % 2 == 0);
-        assert_tables_eq(
-            &table,
-            &btreemap! {
-                "hello" => 1,
-                "world" => 2,
-                "joe" => 4,
-            },
-        );
-    }
-
-    #[test]
-    fn debug_str() {
-        let table = Arc::new(sync::AsLock::<i32, i32>::default());
-        {
-            table.write().insert(12, -1);
-        }
-
-        assert_eq!(
-            format!("{table:?}"),
-            "AsLock { num_ops_to_replay: 1, standby_table: {12: -1}, active_table: {12: -1} }",
-        );
-        assert_eq!(
-            format!("{:?}", table.write()),
-            "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: {12: -1} }",
-        );
-        assert_eq!(format!("{:?}", table.read()), "{12: -1}");
-    }
+#[test]
+fn sync_matches_model() {
+    check(sync::AsLock::new, btree_map(KEY, ELEMENT, SIZE), op());
 }
