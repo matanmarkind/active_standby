@@ -6,7 +6,7 @@
 /// See the comment above `NUM_READERS` for what each benchmark measures.
 ///
 /// See historical benchmark results in "`active_standby/benches/records`/".
-use active_standby::UpdateTables;
+use active_standby::{UpdateTables, sync, unsync};
 use criterion::{Bencher, BenchmarkId, Criterion, SamplingMode, criterion_group, criterion_main};
 use more_asserts::assert_gt;
 use parking_lot::RwLock;
@@ -23,26 +23,6 @@ impl<'a> UpdateTables<'a, i32, ()> for AddOne {
     }
     fn apply_second(mut self, table: &mut i32) {
         self.apply_first(table);
-    }
-}
-
-pub mod unsync {
-    active_standby::generate_unsync_aslockhandle!(i32);
-
-    impl AsLockWriteGuard<'_> {
-        pub fn add_one(&mut self) {
-            self.guard.update_tables(super::AddOne {});
-        }
-    }
-}
-
-pub mod sync {
-    active_standby::generate_sync_aslock!(i32);
-
-    impl AsLockWriteGuard<'_> {
-        pub fn add_one(&mut self) {
-            self.guard.update_tables(super::AddOne {});
-        }
     }
 }
 
@@ -65,39 +45,39 @@ trait Lock: Send + 'static {
     fn update(guard: &mut Self::WriteGuard<'_>);
 }
 
-impl Lock for unsync::AsLockHandle {
-    type ReadGuard<'a> = active_standby::unsync::AsLockReadGuard<'a, i32>;
-    type WriteGuard<'a> = unsync::AsLockWriteGuard<'a>;
+impl Lock for unsync::AsLockHandle<i32> {
+    type ReadGuard<'a> = unsync::AsLockReadGuard<'a, i32>;
+    type WriteGuard<'a> = unsync::AsLockWriteGuard<'a, i32>;
     const NAME: &'static str = "unsync";
     fn handle(&self) -> Self {
         self.clone()
     }
     fn read(&self) -> Self::ReadGuard<'_> {
-        (**self).read()
+        unsync::AsLockHandle::read(self)
     }
     fn write(&self) -> Self::WriteGuard<'_> {
         unsync::AsLockHandle::write(self)
     }
     fn update(guard: &mut Self::WriteGuard<'_>) {
-        guard.add_one();
+        guard.update_tables(AddOne {});
     }
 }
 
-impl Lock for Arc<sync::AsLock> {
-    type ReadGuard<'a> = active_standby::sync::AsLockReadGuard<'a, i32>;
-    type WriteGuard<'a> = sync::AsLockWriteGuard<'a>;
+impl Lock for Arc<sync::AsLock<i32>> {
+    type ReadGuard<'a> = sync::AsLockReadGuard<'a, i32>;
+    type WriteGuard<'a> = sync::AsLockWriteGuard<'a, i32>;
     const NAME: &'static str = "sync";
     fn handle(&self) -> Self {
         Arc::clone(self)
     }
     fn read(&self) -> Self::ReadGuard<'_> {
-        (***self).read()
+        sync::AsLock::read(self)
     }
     fn write(&self) -> Self::WriteGuard<'_> {
         sync::AsLock::write(self)
     }
     fn update(guard: &mut Self::WriteGuard<'_>) {
-        guard.add_one();
+        guard.update_tables(AddOne {});
     }
 }
 

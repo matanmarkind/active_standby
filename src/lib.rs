@@ -13,7 +13,7 @@
 //!    difference in practice is tiny.
 //! 2. Primitives vs Collections - The crate offers prebuilt collections (e.g.
 //!    `AsVec`) for common data types. Alternatively you can wrap any data using
-//!    the primitives (and generate macros) yourself.
+//!    the primitives yourself.
 //!
 //! The cost of minimizing contention is:
 //! 1. Memory - There are 2 copies of the data, so that one will always be free.
@@ -59,8 +59,8 @@
 //! ```
 //!
 //! For unsync, see the example on [`unsync::AsLockHandle`]. For collections,
-//! see [`sync::collections`] and [`unsync::collections`], and to build your own,
-//! [`generate_sync_aslock!`] and [`generate_unsync_aslockhandle!`].
+//! see [`sync::collections`] and [`unsync::collections`], and to add methods to
+//! your own table's write guards, [`WriteGuard`].
 //!
 //! ## Testing code that uses `active_standby`
 //!
@@ -77,7 +77,6 @@
 //! inside `loom::model`, and depend on loom 0.7, the version `active_standby`
 //! uses, so that both share one loom.
 
-mod macros;
 pub(crate) mod types;
 
 mod collections;
