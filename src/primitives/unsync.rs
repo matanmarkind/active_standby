@@ -793,6 +793,8 @@ impl<T> AsLockWriteGuard<'_, T> {
     }
 }
 
+impl<T> sealed::Sealed for AsLockWriteGuard<'_, T> {}
+
 impl<T> WriteGuard for AsLockWriteGuard<'_, T> {
     type Table = T;
 
