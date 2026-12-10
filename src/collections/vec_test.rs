@@ -97,6 +97,16 @@ mod unsync_test {
     }
 
     #[test]
+    fn clone_without_clone_elements() {
+        struct NotClone;
+        let table = unsync::AsLockHandle::from_identical(vec![NotClone], vec![NotClone]);
+        // Typed, since `clone` would otherwise fall back to the primitive's
+        // through `Deref`.
+        let table2: unsync::AsLockHandle<NotClone> = table.clone();
+        assert_eq!(table2.read().len(), 1);
+    }
+
+    #[test]
     fn reverse() {
         let table = unsync::AsLockHandle::new(vec![1, 2, 3]);
         table.write().reverse();
@@ -373,8 +383,8 @@ mod unsync_test {
     fn update_tables_raw() {
         let table = super::unsync::AsLockHandle::<i32>::default();
         {
-            table.write().update_tables(Push { value: 1 });
-            table.write().update_tables(Push { value: 2 });
+            table.write().update_tables_with(1, Vec::push);
+            table.write().update_tables_with(2, Vec::push);
             table.write().update_tables_closure(|v| {
                 for x in v.iter_mut() {
                     *x += 1;
@@ -740,8 +750,8 @@ mod sync_test {
     fn update_tables_raw() {
         let table = Arc::new(sync::AsLock::<i32>::default());
         {
-            table.write().update_tables(Push { value: 1 });
-            table.write().update_tables(Push { value: 2 });
+            table.write().update_tables_with(1, Vec::push);
+            table.write().update_tables_with(2, Vec::push);
             table.write().update_tables_closure(|v| {
                 for x in v.iter_mut() {
                     *x += 1;
