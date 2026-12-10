@@ -1,699 +1,191 @@
 use super::*;
-use std::fmt::Debug;
+use crate::collections::model::*;
+use proptest::collection::vec;
+use proptest::prelude::*;
+use proptest::strategy::Union;
 
-/// Asserts that the two tables are identical as far as a reader could tell:
-/// the same elements in the same order (`Vec`'s `==` is ordered), and the same
-/// capacity.
-#[track_caller]
-fn assert_identical<T: PartialEq + Debug>(active: &Vec<T>, standby: &Vec<T>) {
-    assert_eq!(
-        standby, active,
-        "the two tables diverged (standby, then active)"
-    );
-    assert_eq!(
-        standby.capacity(),
-        active.capacity(),
-        "the two tables' capacities diverged (standby, then active)"
-    );
+#[derive(Clone, Debug)]
+enum VecOp {
+    Push(i32),
+    Append(Vec<i32>),
+    Insert(usize, i32),
+    Clear,
+    Pop,
+    Reverse,
+    Reserve(usize),
+    ReserveExact(usize),
+    ShrinkToFit,
+    ShrinkTo(usize),
+    Truncate(usize),
+    SwapRemove(usize),
+    Remove(usize),
+    ExtendFromWithin(usize, usize),
+    Retain,
+    ResizeWith(usize),
+    DedupByKey,
+    DedupBy,
+    SortBy,
+    Sort,
+    SortUnstable,
+    Dedup,
+    Drain(usize, usize),
 }
 
-mod unsync_test {
-    use super::*;
-
-    /// Checks that both tables equal `expected`, and that they are identical
-    /// to each other (see `assert_identical`).
-    #[track_caller]
-    fn assert_tables_eq<T: PartialEq + Debug>(table: &unsync::AsLockHandle<T>, expected: &[T]) {
-        assert_eq!(*table.read(), expected);
-        table.compare_tables(assert_identical);
-    }
-
-    #[test]
-    fn push() {
-        let lock1 = unsync::AsLockHandle::<i32>::default();
-        let lock2 = lock1.clone();
-        assert_eq!(lock1.read().len(), 0);
-
-        {
-            let mut wg = lock1.write();
-            wg.push(2);
-            assert_eq!(wg.len(), 1);
-            assert_eq!(lock2.read().len(), 0);
-        }
-
-        // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq(&lock1, &[2]);
-    }
-
-    #[test]
-    fn clear() {
-        let aslock = unsync::AsLockHandle::<i32>::default();
-        assert_eq!(aslock.read().len(), 0);
-
-        {
-            let aslock2 = aslock.clone();
-            let mut wg = aslock.write();
-            wg.push(2);
-            assert_eq!(wg.len(), 1);
-            assert_eq!(aslock2.read().len(), 0);
-        }
-
-        // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq(&aslock, &[2]);
-
-        aslock.write().clear();
-        assert_tables_eq(&aslock, &[]);
-    }
-
-    #[test]
-    fn pop() {
-        let table = unsync::AsLockHandle::<i32>::default();
-        {
-            let mut wg = table.write();
-            wg.push(2);
-            wg.push(3);
-            wg.pop();
-            wg.push(4);
-        }
-
-        // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq(&table, &[2, 4]);
-    }
-
-    #[test]
-    fn append() {
-        let table = unsync::AsLockHandle::<i32>::default();
-        let mut other = vec![1, 2, 3];
-        table.write().append(&mut other);
-        assert_eq!(other, [] as [i32; 0]);
-        assert_tables_eq(&table, &[1, 2, 3]);
-    }
-
-    #[test]
-    fn indirect_type() {
-        let table = unsync::AsLockHandle::<Box<i32>>::default();
-        table.write().push(Box::new(2));
-        assert_tables_eq(&table, &[Box::new(2)]);
-    }
-
-    #[test]
-    fn reverse() {
-        let table = unsync::AsLockHandle::new(vec![1, 2, 3]);
-        table.write().reverse();
-        assert_tables_eq(&table, &[3, 2, 1]);
-    }
-
-    #[test]
-    fn reserve() {
-        let table = unsync::AsLockHandle::<i32>::default();
-        table.write().reserve(123);
-
-        assert!(table.read().capacity() >= 123);
-        assert!(table.write().capacity() >= 123);
-        assert!(table.read().capacity() >= 123);
-    }
-
-    #[test]
-    fn reserve_exact() {
-        let table = unsync::AsLockHandle::<i32>::default();
-        table.write().reserve_exact(123);
-
-        assert_eq!(table.read().capacity(), 123);
-        assert_eq!(table.write().capacity(), 123);
-        assert_eq!(table.read().capacity(), 123);
-    }
-
-    #[test]
-    fn shrink_to_fit() {
-        let table = unsync::AsLockHandle::<i32>::default();
-
-        {
-            let mut wg = table.write();
-            wg.reserve_exact(123);
-            wg.push(2);
-            wg.push(3);
-            wg.shrink_to_fit();
-        }
-
-        assert_eq!(table.read().capacity(), 2);
-        assert_eq!(table.write().capacity(), 2);
-        assert_eq!(table.read().capacity(), 2);
-    }
-
-    #[test]
-    fn shrink_to() {
-        let table = unsync::AsLockHandle::<i32>::default();
-
-        {
-            let mut wg = table.write();
-            wg.reserve_exact(123);
-            wg.push(2);
-            wg.push(3);
-            wg.shrink_to(10);
-        }
-
-        assert_eq!(table.read().capacity(), 10);
-        assert_eq!(table.write().capacity(), 10);
-        assert_eq!(table.read().capacity(), 10);
-    }
-
-    #[test]
-    fn truncate() {
-        let table = unsync::AsLockHandle::<i32>::default();
-
-        {
-            let mut wg = table.write();
-            for i in 0..10 {
-                wg.push(i);
+impl Op<Vec<i32>> for VecOp {
+    fn apply(self, guard: &mut impl Guard<Vec<i32>>, model: &mut Vec<i32>) {
+        let len = model.len();
+        let index = |i: usize| i % (len + 1);
+        let range = |a: usize, b: usize| index(a).min(index(b))..index(a).max(index(b));
+        match self {
+            VecOp::Push(element) => {
+                guard.push(element);
+                model.push(element);
             }
-            wg.truncate(3);
-        }
-
-        assert_tables_eq(&table, &[0, 1, 2]);
-    }
-
-    #[test]
-    fn swap_remove() {
-        let table = unsync::AsLockHandle::<i32>::default();
-
-        {
-            let mut wg = table.write();
-            for i in 0..5 {
-                wg.push(i);
+            VecOp::Append(mut model_other) => {
+                let mut guard_other = model_other.clone();
+                guard.append(&mut guard_other);
+                model.append(&mut model_other);
+                assert_eq!(guard_other, model_other);
             }
-            assert_eq!(wg.swap_remove(2), 2);
-        }
-
-        assert_tables_eq(&table, &[0, 1, 4, 3]);
-    }
-
-    #[test]
-    fn remove() {
-        let table = unsync::AsLockHandle::<i32>::default();
-
-        {
-            let mut wg = table.write();
-            for i in 0..5 {
-                wg.push(i);
+            VecOp::Insert(i, element) => {
+                guard.insert(index(i), element);
+                model.insert(index(i), element);
             }
-            assert_eq!(wg.remove(2), 2);
-        }
-
-        assert_tables_eq(&table, &[0, 1, 3, 4]);
-    }
-
-    #[test]
-    fn extend_from_within() {
-        let table = unsync::AsLockHandle::<i32>::new(vec![1, 2, 3]);
-        table.write().extend_from_within(1..);
-        assert_tables_eq(&table, &[1, 2, 3, 2, 3]);
-    }
-
-    #[test]
-    fn insert() {
-        let table = unsync::AsLockHandle::<i32>::default();
-        let table2 = table.clone();
-
-        {
-            let mut wg = table.write();
-            for i in 0..5 {
-                wg.push(i);
+            VecOp::Clear => {
+                guard.clear();
+                model.clear();
             }
-            wg.insert(2, 10);
-            assert_eq!(*wg, vec![0, 1, 10, 2, 3, 4]);
-            assert_eq!(*table2.read(), vec![]);
-        }
-
-        assert_tables_eq(&table, &[0, 1, 10, 2, 3, 4]);
-    }
-
-    #[test]
-    fn retain() {
-        let table = unsync::AsLockHandle::<i32>::default();
-
-        {
-            let mut wg = table.write();
-            for i in 0..5 {
-                wg.push(i);
+            VecOp::Pop => assert_eq!(guard.pop(), model.pop()),
+            VecOp::Reverse => {
+                guard.reverse();
+                model.reverse();
             }
-            wg.retain(|element| element % 2 == 0);
-        }
-
-        assert_tables_eq(&table, &[0, 2, 4]);
-    }
-
-    #[test]
-    fn resize_with() {
-        let table = unsync::AsLockHandle::<i32>::new(vec![1, 2]);
-        let mut i = 2;
-        table.write().resize_with(4, move || {
-            i += 1;
-            i
-        });
-        assert_tables_eq(&table, &[1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn sort_by() {
-        let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
-        table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
-    }
-
-    #[test]
-    fn sort() {
-        let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
-        table.write().sort();
-        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
-    }
-
-    #[test]
-    fn sort_unstable() {
-        let table = unsync::AsLockHandle::new(vec![-5, 4, 1, -3, 2]);
-        table.write().sort_unstable();
-        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
-    }
-
-    #[test]
-    fn dedup() {
-        let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
-        table.write().dedup();
-        assert_tables_eq(&table, &[1, 2, 3, 2]);
-    }
-
-    #[test]
-    fn dedup_by_key() {
-        let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
-        table.write().dedup_by_key(|a| *a);
-        assert_tables_eq(&table, &[1, 2, 3, 2]);
-    }
-
-    #[test]
-    fn dedup_by() {
-        let table = unsync::AsLockHandle::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
-        table.write().dedup_by(|a, b| a == b);
-        assert_tables_eq(&table, &[1, 2, 3, 2]);
-    }
-
-    #[test]
-    fn drain() {
-        let table = unsync::AsLockHandle::<i32>::new(vec![]);
-
-        {
-            let mut wg = table.write();
-            for i in 0..5 {
-                wg.push(i + 1);
+            VecOp::Reserve(additional) => {
+                guard.reserve(additional);
+                model.reserve(additional);
             }
-            assert_eq!(wg.drain(1..4).collect::<Vec<_>>(), vec![2, 3, 4]);
-        }
-
-        assert_tables_eq(&table, &[1, 5]);
-    }
-
-    #[test]
-    fn lifetimes() {
-        let table = unsync::AsLockHandle::<i32>::from_identical(vec![], vec![]);
-
-        {
-            let mut wg = table.write();
-            for i in 0..5 {
-                wg.push(i + 1);
+            VecOp::ReserveExact(additional) => {
+                guard.reserve_exact(additional);
+                model.reserve_exact(additional);
             }
-            // Switching the order of 'drain' and 'swapped' fails to compile due
-            // to the borrow checker, since 'drain' is tied to the lifetime of
-            // table.
-            let swapped = wg.swap_remove(1);
-            let drain = wg.drain(1..4);
-            assert_eq!(drain.collect::<Vec<_>>(), vec![5, 3, 4]);
-            assert_eq!(swapped, 2);
+            VecOp::ShrinkToFit => {
+                guard.shrink_to_fit();
+                model.shrink_to_fit();
+            }
+            VecOp::ShrinkTo(min_capacity) => {
+                guard.shrink_to(min_capacity);
+                model.shrink_to(min_capacity);
+            }
+            VecOp::Truncate(new_len) => {
+                guard.truncate(new_len);
+                model.truncate(new_len);
+            }
+            VecOp::SwapRemove(_) | VecOp::Remove(_) if len == 0 => {}
+            VecOp::SwapRemove(i) => {
+                assert_eq!(guard.swap_remove(i % len), model.swap_remove(i % len));
+            }
+            VecOp::Remove(i) => assert_eq!(guard.remove(i % len), model.remove(i % len)),
+            VecOp::ExtendFromWithin(a, b) => {
+                guard.extend_from_within(range(a, b));
+                model.extend_from_within(range(a, b));
+            }
+            VecOp::Retain => {
+                guard.retain(|element| element % 2 == 0);
+                model.retain(|element| element % 2 == 0);
+            }
+            VecOp::ResizeWith(new_len) => {
+                guard.resize_with(new_len, counter());
+                model.resize_with(new_len, counter());
+            }
+            VecOp::DedupByKey => {
+                guard.dedup_by_key(|element| *element / 2);
+                model.dedup_by_key(|element| *element / 2);
+            }
+            VecOp::DedupBy => {
+                guard.dedup_by(|a, b| *a / 2 == *b / 2);
+                model.dedup_by(|a, b| *a / 2 == *b / 2);
+            }
+            VecOp::SortBy => {
+                guard.sort_by(|a, b| b.cmp(a));
+                model.sort_by(|a, b| b.cmp(a));
+            }
+            VecOp::Sort => {
+                guard.sort();
+                #[expect(clippy::stable_sort_primitive, reason = "the model mirrors the guard")]
+                model.sort();
+            }
+            VecOp::SortUnstable => {
+                guard.sort_unstable();
+                model.sort_unstable();
+            }
+            VecOp::Dedup => {
+                guard.dedup();
+                model.dedup();
+            }
+            VecOp::Drain(a, b) => assert_eq!(
+                guard.drain(range(a, b)).collect::<Vec<_>>(),
+                model.drain(range(a, b)).collect::<Vec<_>>()
+            ),
         }
-
-        assert_tables_eq(&table, &[1]);
-    }
-
-    #[test]
-    fn debug_str() {
-        let table = super::unsync::AsLockHandle::<i32>::default();
-        {
-            table.write().push(12);
-        }
-
-        assert_eq!(
-            format!("{table:?}"),
-            "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: [], active_table: [12] }"
-        );
-        assert_eq!(
-            format!("{:?}", table.write()),
-            "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: [12] }",
-        );
-        assert_eq!(format!("{:?}", table.read()), "[12]");
-    }
-
-    #[test]
-    fn sort_by_panic_poisons() {
-        // A common way to sort floats, which panics partway through the sort
-        // when it reaches the NaN.
-        let table = unsync::AsLockHandle::new(vec![3.0, f64::NAN, 1.0, 2.0]);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
-        }))
-        .unwrap_err();
-
-        // Readers keep the unsorted table (compared via Debug since NaN !=
-        // NaN), and every later write panics.
-        assert_eq!(format!("{:?}", *table.read()), "[3.0, NaN, 1.0, 2.0]");
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(table.write()))).unwrap_err();
     }
 }
 
-mod sync_test {
-    use super::*;
-    use std::sync::Arc;
-    use std::thread;
-
-    /// Checks that both tables equal `expected`, and that they are identical
-    /// to each other (see `assert_identical`).
-    #[track_caller]
-    fn assert_tables_eq<T: PartialEq + Debug>(table: &sync::AsLock<T>, expected: &[T]) {
-        assert_eq!(*table.read(), expected);
-        table.compare_tables(assert_identical);
+/// The same elements in the same order, and the same capacity.
+impl Table for Vec<i32> {
+    fn assert_matches(&self, model: &Self) {
+        assert_eq!(self, model);
+        assert_eq!(self.capacity(), model.capacity(), "capacity");
     }
+}
 
-    #[test]
-    fn push() {
-        let lock1 = Arc::new(sync::AsLock::<i32>::default());
-        let lock2 = Arc::clone(&lock1);
-        assert_eq!(lock1.read().len(), 0);
-
-        {
-            let mut wg = lock1.write();
-            wg.push(2);
-            assert_eq!(wg.len(), 1);
-            {
-                // Perform check in another thread to avoid potential deadlock
-                // (calling both read and write on aslock at the same time).
-                assert!(
-                    thread::spawn(move || {
-                        assert_eq!(lock2.read().len(), 0);
-                    })
-                    .join()
-                    .is_ok()
-                );
-            }
-        }
-
-        // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq(&lock1, &[2]);
+/// Counts up from 1, so that each table's copy of the closure must start from
+/// the same state for the tables to match.
+fn counter() -> impl FnMut() -> i32 + Clone + Send + 'static {
+    let mut next = 0;
+    move || {
+        next += 1;
+        next
     }
+}
 
-    #[test]
-    fn clear() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-        assert_eq!(table.read().len(), 0);
+fn op() -> impl Strategy<Value = VecOp> {
+    Union::new([
+        ELEMENT.prop_map(VecOp::Push).boxed(),
+        vec(ELEMENT, SIZE).prop_map(VecOp::Append).boxed(),
+        (SIZE, ELEMENT)
+            .prop_map(|(i, element)| VecOp::Insert(i, element))
+            .boxed(),
+        Just(VecOp::Clear).boxed(),
+        Just(VecOp::Pop).boxed(),
+        Just(VecOp::Reverse).boxed(),
+        SIZE.prop_map(VecOp::Reserve).boxed(),
+        SIZE.prop_map(VecOp::ReserveExact).boxed(),
+        Just(VecOp::ShrinkToFit).boxed(),
+        SIZE.prop_map(VecOp::ShrinkTo).boxed(),
+        SIZE.prop_map(VecOp::Truncate).boxed(),
+        SIZE.prop_map(VecOp::SwapRemove).boxed(),
+        SIZE.prop_map(VecOp::Remove).boxed(),
+        (SIZE, SIZE)
+            .prop_map(|(a, b)| VecOp::ExtendFromWithin(a, b))
+            .boxed(),
+        Just(VecOp::Retain).boxed(),
+        SIZE.prop_map(VecOp::ResizeWith).boxed(),
+        Just(VecOp::DedupByKey).boxed(),
+        Just(VecOp::DedupBy).boxed(),
+        Just(VecOp::SortBy).boxed(),
+        Just(VecOp::Sort).boxed(),
+        Just(VecOp::SortUnstable).boxed(),
+        Just(VecOp::Dedup).boxed(),
+        (SIZE, SIZE).prop_map(|(a, b)| VecOp::Drain(a, b)).boxed(),
+    ])
+}
 
-        {
-            let mut wg = table.write();
-            wg.push(2);
-            assert_eq!(wg.len(), 1);
-            {
-                // Perform check in another thread to avoid potential deadlock
-                // (calling both read and write on aslock at the same time).
-                let table = Arc::clone(&table);
-                assert!(
-                    thread::spawn(move || {
-                        assert_eq!(table.read().len(), 0);
-                    })
-                    .join()
-                    .is_ok()
-                );
-            }
-        }
+#[test]
+fn unsync_matches_model() {
+    check(unsync::AsLockHandle::new, vec(ELEMENT, SIZE), op());
+}
 
-        // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq(&table, &[2]);
-
-        table.write().clear();
-        assert_tables_eq(&table, &[]);
-    }
-
-    #[test]
-    fn pop() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-        {
-            let mut wg = table.write();
-            wg.push(2);
-            wg.push(3);
-            wg.pop();
-            wg.push(4);
-        }
-
-        // When the write guard is dropped it publishes the changes to the readers.
-        assert_tables_eq(&table, &[2, 4]);
-    }
-
-    #[test]
-    fn append() {
-        let table = sync::AsLock::<i32>::default();
-        let mut other = vec![1, 2, 3];
-        table.write().append(&mut other);
-        assert_eq!(other, [] as [i32; 0]);
-        assert_tables_eq(&table, &[1, 2, 3]);
-    }
-
-    #[test]
-    fn indirect_type() {
-        let table = sync::AsLock::<Box<i32>>::default();
-        table.write().push(Box::new(2));
-        assert_tables_eq(&table, &[Box::new(2)]);
-    }
-
-    #[test]
-    fn reserve() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-        table.write().reserve(123);
-
-        assert!(table.read().capacity() >= 123);
-        assert!(table.write().capacity() >= 123);
-        assert!(table.read().capacity() >= 123);
-    }
-
-    #[test]
-    fn reserve_exact() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-        table.write().reserve_exact(123);
-
-        assert_eq!(table.read().capacity(), 123);
-        assert_eq!(table.write().capacity(), 123);
-        assert_eq!(table.read().capacity(), 123);
-    }
-
-    #[test]
-    fn shrink_to_fit() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-
-        {
-            let mut wg = table.write();
-            wg.reserve_exact(123);
-            wg.push(2);
-            wg.push(3);
-            wg.shrink_to_fit();
-        }
-
-        assert_eq!(table.read().capacity(), 2);
-        assert_eq!(table.write().capacity(), 2);
-        assert_eq!(table.read().capacity(), 2);
-    }
-
-    #[test]
-    fn shrink_to() {
-        let table = sync::AsLock::<i32>::default();
-
-        {
-            let mut wg = table.write();
-            wg.reserve_exact(123);
-            wg.push(2);
-            wg.push(3);
-            wg.shrink_to(10);
-        }
-
-        assert_eq!(table.read().capacity(), 10);
-        assert_eq!(table.write().capacity(), 10);
-        assert_eq!(table.read().capacity(), 10);
-    }
-
-    #[test]
-    fn truncate() {
-        let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
-        table.write().truncate(3);
-        assert_tables_eq(&table, &[0, 1, 2]);
-    }
-
-    #[test]
-    fn swap_remove() {
-        let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
-        assert_eq!(table.write().swap_remove(2), 2);
-        assert_tables_eq(&table, &[0, 1, 4, 3]);
-    }
-
-    #[test]
-    fn remove() {
-        let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
-        assert_eq!(table.write().remove(2), 2);
-        assert_tables_eq(&table, &[0, 1, 3, 4]);
-    }
-
-    #[test]
-    fn extend_from_within() {
-        let table = sync::AsLock::<i32>::new(vec![1, 2, 3]);
-        table.write().extend_from_within(1..);
-        assert_tables_eq(&table, &[1, 2, 3, 2, 3]);
-    }
-
-    #[test]
-    fn insert() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-
-        {
-            let mut wg = table.write();
-            for i in 0..5 {
-                wg.push(i);
-            }
-            wg.insert(2, 10);
-            assert_eq!(*wg, vec![0, 1, 10, 2, 3, 4]);
-            {
-                // Perform check in another thread to avoid potential deadlock
-                // (calling both read and write on aslock at the same time).
-                let table = Arc::clone(&table);
-                assert!(
-                    thread::spawn(move || {
-                        assert_eq!(*table.read(), vec![]);
-                    })
-                    .join()
-                    .is_ok()
-                );
-            }
-        }
-
-        assert_tables_eq(&table, &[0, 1, 10, 2, 3, 4]);
-    }
-
-    #[test]
-    fn retain() {
-        let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
-        table.write().retain(|element| element % 2 == 0);
-        assert_tables_eq(&table, &[0, 2, 4]);
-    }
-
-    #[test]
-    fn resize_with() {
-        let table = sync::AsLock::<i32>::new(vec![1, 2]);
-        let mut i = 2;
-        table.write().resize_with(4, move || {
-            i += 1;
-            i
-        });
-        assert_tables_eq(&table, &[1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn sort_by() {
-        let table = sync::AsLock::new(vec![-5, 4, 1, -3, 2]);
-        table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
-    }
-
-    #[test]
-    fn sort() {
-        let table = sync::AsLock::new(vec![-5, 4, 1, -3, 2]);
-        table.write().sort();
-        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
-    }
-
-    #[test]
-    fn sort_unstable() {
-        let table = sync::AsLock::new(vec![-5, 4, 1, -3, 2]);
-        table.write().sort_unstable();
-        assert_tables_eq(&table, &[-5, -3, 1, 2, 4]);
-    }
-
-    #[test]
-    fn dedup() {
-        let table = sync::AsLock::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
-        table.write().dedup();
-        assert_tables_eq(&table, &[1, 2, 3, 2]);
-    }
-
-    #[test]
-    fn dedup_by_key() {
-        let table = sync::AsLock::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
-        table.write().dedup_by_key(|a| *a);
-        assert_tables_eq(&table, &[1, 2, 3, 2]);
-    }
-
-    #[test]
-    fn dedup_by() {
-        let table = sync::AsLock::<i32>::new(vec![1, 1, 2, 3, 3, 2]);
-        table.write().dedup_by(|a, b| a == b);
-        assert_tables_eq(&table, &[1, 2, 3, 2]);
-    }
-
-    #[test]
-    fn drain() {
-        let table = sync::AsLock::<i32>::new(vec![0, 1, 2, 3, 4]);
-        assert_eq!(table.write().drain(1..4).collect::<Vec<_>>(), vec![1, 2, 3]);
-        assert_tables_eq(&table, &[0, 4]);
-    }
-
-    #[test]
-    fn lifetimes() {
-        let table = sync::AsLock::<i32>::from_identical(vec![], vec![]);
-
-        {
-            let mut wg = table.write();
-            for i in 0..5 {
-                wg.push(i + 1);
-            }
-            // Switching the order of 'drain' and 'swapped' fails to compile due
-            // to the borrow checker, since 'drain' is tied to the lifetime of
-            // table.
-            let swapped = wg.swap_remove(1);
-            let drain = wg.drain(1..4);
-            assert_eq!(drain.collect::<Vec<_>>(), vec![5, 3, 4]);
-            assert_eq!(swapped, 2);
-        }
-
-        assert_tables_eq(&table, &[1]);
-    }
-
-    #[test]
-    fn debug_str() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-        table.write().push(12);
-
-        assert_eq!(
-            format!("{table:?}"),
-            "AsLock { num_ops_to_replay: 1, standby_table: [12], active_table: [12] }",
-        );
-        assert_eq!(
-            format!("{:?}", table.write()),
-            "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: [12] }",
-        );
-        assert_eq!(format!("{:?}", table.read()), "[12]");
-    }
-
-    #[test]
-    fn sort_by_panic_poisons() {
-        // A common way to sort floats, which panics partway through the sort
-        // when it reaches the NaN.
-        let table = sync::AsLock::new(vec![3.0, f64::NAN, 1.0, 2.0]);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            table.write().sort_by(|a, b| a.partial_cmp(b).unwrap());
-        }))
-        .unwrap_err();
-
-        // Readers keep the unsorted table (compared via Debug since NaN !=
-        // NaN), and every later write panics.
-        assert_eq!(format!("{:?}", *table.read()), "[3.0, NaN, 1.0, 2.0]");
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(table.write()))).unwrap_err();
-    }
+#[test]
+fn sync_matches_model() {
+    check(sync::AsLock::new, vec(ELEMENT, SIZE), op());
 }

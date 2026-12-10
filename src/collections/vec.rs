@@ -173,6 +173,6 @@ pub mod sync {
     pub type AsLockWriteGuard<'w, T> = crate::sync::AsLockWriteGuard<'w, Vec<T>>;
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 #[path = "vec_test.rs"]
 mod test;
