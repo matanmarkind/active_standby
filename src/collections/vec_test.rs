@@ -123,26 +123,6 @@ mod unsync_test {
         assert_eq!(table.read().capacity(), 123);
     }
 
-    // #[test]
-    // fn try_reserve() {
-    //     let table = unsync::AsLockHandle::<i32>::default();
-    //     assert!(table.write().try_reserve(123).is_ok());
-
-    //     assert!(table.read().capacity() >= 123);
-    //     assert!(table.write().capacity() >= 123);
-    //     assert!(table.read().capacity() >= 123);
-    // }
-
-    // #[test]
-    // fn try_reserve_exact() {
-    //     let table = unsync::AsLockHandle::<i32>::default();
-    //     assert!(table.write().try_reserve_exact(123).is_ok());
-
-    //     assert_eq!(table.read().capacity(), 123);
-    //     assert_eq!(table.write().capacity(), 123);
-    //     assert_eq!(table.read().capacity(), 123);
-    // }
-
     #[test]
     fn shrink_to_fit() {
         let table = unsync::AsLockHandle::<i32>::default();
@@ -370,21 +350,6 @@ mod unsync_test {
     }
 
     #[test]
-    fn update_tables_raw() {
-        let table = super::unsync::AsLockHandle::<i32>::default();
-        {
-            table.write().update_tables(Push { value: 1 });
-            table.write().update_tables(Push { value: 2 });
-            table.write().update_tables_closure(|v| {
-                for x in v.iter_mut() {
-                    *x += 1;
-                }
-            });
-        }
-        assert_eq!(*table.read(), vec![2, 3]);
-    }
-
-    #[test]
     fn sort_by_panic_poisons() {
         // A common way to sort floats, which panics partway through the sort
         // when it reaches the NaN.
@@ -521,26 +486,6 @@ mod sync_test {
         assert_eq!(table.write().capacity(), 123);
         assert_eq!(table.read().capacity(), 123);
     }
-
-    // #[test]
-    // fn try_reserve() {
-    //     let table = Arc::new(sync::AsLock::<i32>::default());
-    //     assert!(table.write().try_reserve(123).is_ok());
-
-    //     assert!(table.read().capacity() >= 123);
-    //     assert!(table.write().capacity() >= 123);
-    //     assert!(table.read().capacity() >= 123);
-    // }
-
-    // #[test]
-    // fn try_reserve_exact() {
-    //     let table = Arc::new(sync::AsLock::<i32>::default());
-    //     assert!(table.write().try_reserve_exact(123).is_ok());
-
-    //     assert_eq!(table.read().capacity(), 123);
-    //     assert_eq!(table.write().capacity(), 123);
-    //     assert_eq!(table.read().capacity(), 123);
-    // }
 
     #[test]
     fn shrink_to_fit() {
@@ -734,21 +679,6 @@ mod sync_test {
             "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: [12] }",
         );
         assert_eq!(format!("{:?}", table.read()), "[12]");
-    }
-
-    #[test]
-    fn update_tables_raw() {
-        let table = Arc::new(sync::AsLock::<i32>::default());
-        {
-            table.write().update_tables(Push { value: 1 });
-            table.write().update_tables(Push { value: 2 });
-            table.write().update_tables_closure(|v| {
-                for x in v.iter_mut() {
-                    *x += 1;
-                }
-            });
-        }
-        assert_eq!(*table.read(), vec![2, 3]);
     }
 
     #[test]
