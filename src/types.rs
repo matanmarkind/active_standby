@@ -631,7 +631,25 @@ pub trait UpdateTables<'a, T, R> {
 /// handle.write().add("b".to_string(), 3);
 /// assert_eq!(handle.read().total, 3);
 /// ```
-pub trait WriteGuard {
+///
+/// Only this crate's write guards can implement it, so that adding a method to
+/// it is a minor change:
+///
+/// ```compile_fail,E0277
+/// struct MyGuard;
+///
+/// impl active_standby::WriteGuard for MyGuard {
+///     type Table = ();
+///
+///     fn update_tables<'a, R>(
+///         &'a mut self,
+///         _update: impl active_standby::UpdateTables<'a, (), R> + 'static + Send,
+///     ) -> R {
+///         unimplemented!()
+///     }
+/// }
+/// ```
+pub trait WriteGuard: sealed::Sealed {
     /// The type of the tables this guard updates.
     type Table;
 
@@ -662,6 +680,10 @@ pub trait WriteGuard {
     {
         self.update_tables(WithArgs { args, update })
     }
+}
+
+pub(crate) mod sealed {
+    pub trait Sealed {}
 }
 
 struct WithArgs<A, F> {
