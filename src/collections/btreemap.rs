@@ -1,163 +1,73 @@
-use crate::UpdateTables;
+use crate::WriteGuard;
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
-struct Insert<K, V> {
-    key: K,
-    value: V,
-}
-
-impl<'a, K, V> UpdateTables<'a, BTreeMap<K, V>, Option<V>> for Insert<K, V>
-where
-    K: Ord + Clone,
-    V: Clone,
-{
-    fn apply_first(&mut self, table: &'a mut BTreeMap<K, V>) -> Option<V> {
-        table.insert(self.key.clone(), self.value.clone())
-    }
-    fn apply_second(self, table: &mut BTreeMap<K, V>) {
-        // Move the value instead of cloning.
-        table.insert(self.key, self.value);
-    }
-}
-
-struct Append<K, V> {
-    other: BTreeMap<K, V>,
-}
-
-impl<'a, K, V> UpdateTables<'a, BTreeMap<K, V>, ()> for Append<K, V>
-where
-    K: Ord + Clone,
-    V: Clone,
-{
-    fn apply_first(&mut self, table: &'a mut BTreeMap<K, V>) {
-        for (k, v) in &self.other {
-            table.insert(k.clone(), v.clone());
-        }
-    }
-    fn apply_second(mut self, table: &mut BTreeMap<K, V>) {
-        table.append(&mut self.other);
-    }
-}
-
-struct Retain<F> {
-    f: F,
-}
-
-impl<'a, K, V, F> UpdateTables<'a, BTreeMap<K, V>, ()> for Retain<F>
-where
-    K: Ord,
-    V: Clone,
-    F: Clone + FnMut(&K, &mut V) -> bool,
-{
-    fn apply_first(&mut self, table: &'a mut BTreeMap<K, V>) {
-        table.retain(self.f.clone());
+/// `BTreeMap`'s methods that update the table, for the write guards of
+/// `sync::collections::AsBTreeMap` and `unsync::collections::AsBTreeMapHandle`.
+#[expect(
+    clippy::redundant_closure_for_method_calls,
+    reason = "as fn items, `BTreeMap`'s methods would need `K` and `V` to be `'static`"
+)]
+pub trait BTreeMapWriteGuardExt<K, V>: WriteGuard<Table = BTreeMap<K, V>> {
+    fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: 'static + Ord + Clone + Send,
+        V: 'static + Clone + Send,
+    {
+        self.update_tables_with((key, value), |table, (key, value)| table.insert(key, value))
     }
 
-    fn apply_second(self, table: &mut BTreeMap<K, V>) {
-        table.retain(self.f);
+    fn clear(&mut self) {
+        self.update_tables_closure(|table| table.clear());
+    }
+
+    fn remove<Q>(&mut self, key_like: Q) -> Option<V>
+    where
+        K: Ord + Borrow<Q>,
+        Q: 'static + Ord + Send,
+    {
+        self.update_tables_closure(move |table| table.remove(&key_like))
+    }
+
+    fn remove_entry<Q>(&mut self, key_like: Q) -> Option<(K, V)>
+    where
+        K: Ord + Borrow<Q>,
+        Q: 'static + Ord + Send,
+    {
+        self.update_tables_closure(move |table| table.remove_entry(&key_like))
+    }
+
+    fn append(&mut self, other: BTreeMap<K, V>)
+    where
+        K: 'static + Ord + Clone + Send,
+        V: 'static + Clone + Send,
+    {
+        self.update_tables_with(other, |table, mut other| table.append(&mut other));
+    }
+
+    fn retain<F>(&mut self, f: F)
+    where
+        K: Ord,
+        F: 'static + Clone + Send + FnMut(&K, &mut V) -> bool,
+    {
+        self.update_tables_with(f, |table, f| table.retain(f));
     }
 }
 
-/// Implementation of `BtreeeMap` for use in the `active_standby` model.
-/// `unsync::AsLockHandle<K, V>`, should function similarly to
-/// `Arc<RwLock<BTreeMap<K, V>>>`.
+impl<K, V, G: WriteGuard<Table = BTreeMap<K, V>>> BTreeMapWriteGuardExt<K, V> for G {}
+
 pub mod unsync {
-    use super::*;
-    crate::generate_unsync_aslockhandle!(BTreeMap<K, V>);
+    use std::collections::BTreeMap;
 
-    impl<K, V> AsLockWriteGuard<'_, K, V>
-    where
-        K: 'static + Ord + Clone + Send,
-        V: 'static + Clone + Send,
-    {
-        pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-            self.guard.update_tables(Insert { key, value })
-        }
-
-        pub fn clear(&mut self) {
-            self.guard.update_tables_closure(BTreeMap::clear);
-        }
-
-        pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
-        where
-            K: Ord + std::borrow::Borrow<Q>,
-            Q: 'static + Ord + Send,
-        {
-            self.guard
-                .update_tables_closure(move |table| table.remove(&key_like))
-        }
-
-        pub fn remove_entry<Q>(&mut self, key_like: Q) -> Option<(K, V)>
-        where
-            K: std::borrow::Borrow<Q>,
-            Q: 'static + Ord + Send,
-        {
-            self.guard
-                .update_tables_closure(move |table| table.remove_entry(&key_like))
-        }
-
-        pub fn append(&mut self, other: BTreeMap<K, V>) {
-            self.guard.update_tables(Append { other });
-        }
-
-        pub fn retain<F>(&mut self, f: F)
-        where
-            F: 'static + Send + Clone + FnMut(&K, &mut V) -> bool,
-        {
-            self.guard.update_tables(Retain { f });
-        }
-    }
+    pub type AsLockHandle<K, V> = crate::unsync::AsLockHandle<BTreeMap<K, V>>;
+    pub type AsLockWriteGuard<'w, K, V> = crate::unsync::AsLockWriteGuard<'w, BTreeMap<K, V>>;
 }
 
-/// Implementation of `BtreeeMap` for use in the `active_standby` model.
-/// `sync::AsLock<K, V>`, should function similarly to `RwLock<BTreeMap<K,
-/// V>>`.
 pub mod sync {
-    use super::*;
-    crate::generate_sync_aslock!(BTreeMap<K, V>);
+    use std::collections::BTreeMap;
 
-    impl<K, V> AsLockWriteGuard<'_, K, V>
-    where
-        K: 'static + Ord + Clone + Send,
-        V: 'static + Clone + Send,
-    {
-        pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-            self.guard.update_tables(Insert { key, value })
-        }
-
-        pub fn clear(&mut self) {
-            self.guard.update_tables_closure(BTreeMap::clear);
-        }
-
-        pub fn remove<Q>(&mut self, key_like: Q) -> Option<V>
-        where
-            K: Ord + std::borrow::Borrow<Q>,
-            Q: 'static + Ord + Send,
-        {
-            self.guard
-                .update_tables_closure(move |table| table.remove(&key_like))
-        }
-
-        pub fn remove_entry<Q>(&mut self, key_like: Q) -> Option<(K, V)>
-        where
-            K: std::borrow::Borrow<Q>,
-            Q: 'static + Ord + Send,
-        {
-            self.guard
-                .update_tables_closure(move |table| table.remove_entry(&key_like))
-        }
-
-        pub fn append(&mut self, other: BTreeMap<K, V>) {
-            self.guard.update_tables(Append { other });
-        }
-
-        pub fn retain<F>(&mut self, f: F)
-        where
-            F: 'static + Send + Clone + FnMut(&K, &mut V) -> bool,
-        {
-            self.guard.update_tables(Retain { f });
-        }
-    }
+    pub type AsLock<K, V> = crate::sync::AsLock<BTreeMap<K, V>>;
+    pub type AsLockWriteGuard<'w, K, V> = crate::sync::AsLockWriteGuard<'w, BTreeMap<K, V>>;
 }
 
 #[cfg(test)]
