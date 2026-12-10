@@ -12,6 +12,9 @@ use std::ops::{Deref, Range};
 
 /// Elements and values, few enough that updates often collide.
 pub(crate) const ELEMENT: Range<i32> = 0..8;
+/// Keys and set elements: few enough that updates often collide, and more
+/// than `SIZE`, so that a map or set of any size can be generated.
+pub(crate) const KEY: Range<u8> = 0..16;
 /// Indices, lengths and capacities. Indices wrap into the table's bounds.
 pub(crate) const SIZE: Range<usize> = 0..8;
 
