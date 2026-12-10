@@ -75,6 +75,6 @@ pub mod sync {
     pub type AsLockWriteGuard<'w, T> = crate::sync::AsLockWriteGuard<'w, BTreeSet<T>>;
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 #[path = "btreeset_test.rs"]
 mod test;

@@ -1,269 +1,73 @@
 use super::*;
-use std::fmt::Debug;
+use crate::collections::model::*;
+use proptest::collection::btree_set;
+use proptest::prelude::*;
+use proptest::strategy::Union;
 
-/// Asserts that the two tables are identical as far as a reader could tell.
-/// `BTreeSet`'s `==` compares the elements in sorted order, which is the order
-/// readers iterate in, and a `BTreeSet` has no capacity, so `==` covers it all.
-#[track_caller]
-fn assert_identical<T: PartialEq + Debug>(active: &BTreeSet<T>, standby: &BTreeSet<T>) {
-    assert_eq!(
-        standby, active,
-        "the two tables diverged (standby, then active)"
-    );
+#[derive(Clone, Debug)]
+enum BTreeSetOp {
+    Insert(u8),
+    Replace(u8),
+    Clear,
+    Remove(u8),
+    Take(u8),
+    Append(BTreeSet<u8>),
+    Retain,
 }
 
-mod unsync_test {
-    use super::*;
-    use maplit::*;
-
-    /// Checks that both tables equal `expected`, and that they are identical
-    /// to each other (see `assert_identical`).
-    #[track_caller]
-    fn assert_tables_eq<T: PartialEq + Debug>(
-        table: &unsync::AsLockHandle<T>,
-        expected: &BTreeSet<T>,
-    ) {
-        assert_eq!(*table.read(), *expected);
-        table.compare_tables(assert_identical);
-    }
-
-    #[test]
-    fn insert() {
-        let expected = btreeset! {
-            "hello",
-            "world",
-        };
-
-        let table = unsync::AsLockHandle::<&str>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            assert_eq!(*wg, expected);
+impl Op<BTreeSet<u8>> for BTreeSetOp {
+    fn apply(self, guard: &mut impl Guard<BTreeSet<u8>>, model: &mut BTreeSet<u8>) {
+        match self {
+            BTreeSetOp::Insert(element) => assert_eq!(guard.insert(element), model.insert(element)),
+            BTreeSetOp::Replace(element) => {
+                assert_eq!(guard.replace(element), model.replace(element));
+            }
+            BTreeSetOp::Clear => {
+                guard.clear();
+                model.clear();
+            }
+            BTreeSetOp::Remove(element) => {
+                assert_eq!(guard.remove(element), model.remove(&element));
+            }
+            BTreeSetOp::Take(element) => assert_eq!(guard.take(element), model.take(&element)),
+            BTreeSetOp::Append(mut other) => {
+                guard.append(other.clone());
+                model.append(&mut other);
+            }
+            BTreeSetOp::Retain => {
+                guard.retain(|element| element % 2 == 0);
+                model.retain(|element| element % 2 == 0);
+            }
         }
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn clear() {
-        let table = unsync::AsLockHandle::<&str>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            wg.clear();
-        }
-
-        assert!(table.read().is_empty());
-        assert!(table.write().is_empty());
-        assert!(table.read().is_empty());
-    }
-
-    #[test]
-    fn remove_and_take() {
-        let expected = btreeset! {
-            "hello",
-        };
-        let table = unsync::AsLockHandle::<&str>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            wg.insert("I");
-            assert!(wg.remove("world"));
-            assert_eq!(wg.take("I"), Some("I"));
-            assert_eq!(wg.take("I"), None);
-            assert_eq!(*wg, expected);
-        }
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn append() {
-        let expected = btreeset! {
-            "hello",
-            "world",
-            "name's",
-            "joe",
-        };
-
-        let table = unsync::AsLockHandle::<&str>::default();
-        {
-            let map1 = btreeset! {
-                "hello",
-                "world",
-            };
-            let map2 = btreeset! {
-                "name's" ,
-                "joe" ,
-            };
-            let mut wg = table.write();
-            wg.append(map1);
-            wg.append(map2);
-            assert_eq!(*wg, expected);
-        }
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn retain() {
-        let table = unsync::AsLockHandle::new(btreeset! {
-            "hello",
-            "world",
-            "name's",
-            "joe",
-        });
-        table.write().retain(|t| t == &"hello");
-        assert_tables_eq(
-            &table,
-            &btreeset! {
-                "hello",
-            },
-        );
-    }
-
-    #[test]
-    fn debug_str() {
-        let table = unsync::AsLockHandle::<i32>::default();
-        {
-            table.write().insert(12);
-        }
-
-        assert_eq!(
-            format!("{table:?}"),
-            "AsLockHandle { num_readers: 1, num_ops_to_replay: 1, standby_table: {}, active_table: {12} }"
-        );
-        assert_eq!(
-            format!("{:?}", table.write()),
-            "AsLockWriteGuard { num_readers: 1, ops_to_replay: 0, standby_table: {12} }",
-        );
-        assert_eq!(format!("{:?}", table.read()), "{12}");
     }
 }
 
-mod sync_test {
-    use super::*;
-    use maplit::*;
-    use std::sync::Arc;
-
-    /// Checks that both tables equal `expected`, and that they are identical
-    /// to each other (see `assert_identical`).
-    #[track_caller]
-    fn assert_tables_eq<T: PartialEq + Debug>(table: &sync::AsLock<T>, expected: &BTreeSet<T>) {
-        assert_eq!(*table.read(), *expected);
-        table.compare_tables(assert_identical);
+/// `BTreeSet`'s `==` compares the elements in the order readers iterate in,
+/// and a `BTreeSet` has no capacity, so `==` covers all a reader could tell.
+impl Table for BTreeSet<u8> {
+    fn assert_matches(&self, model: &Self) {
+        assert_eq!(self, model);
     }
+}
 
-    #[test]
-    fn insert() {
-        let expected = btreeset! {
-            "hello",
-            "world",
-        };
+fn op() -> impl Strategy<Value = BTreeSetOp> {
+    Union::new([
+        KEY.prop_map(BTreeSetOp::Insert).boxed(),
+        KEY.prop_map(BTreeSetOp::Replace).boxed(),
+        Just(BTreeSetOp::Clear).boxed(),
+        KEY.prop_map(BTreeSetOp::Remove).boxed(),
+        KEY.prop_map(BTreeSetOp::Take).boxed(),
+        btree_set(KEY, SIZE).prop_map(BTreeSetOp::Append).boxed(),
+        Just(BTreeSetOp::Retain).boxed(),
+    ])
+}
 
-        let table = Arc::new(sync::AsLock::<&str>::default());
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            assert_eq!(*wg, expected);
-        }
-        assert_tables_eq(&table, &expected);
-    }
+#[test]
+fn unsync_matches_model() {
+    check(unsync::AsLockHandle::new, btree_set(KEY, SIZE), op());
+}
 
-    #[test]
-    fn clear() {
-        let table = sync::AsLock::<&str>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            wg.clear();
-        }
-
-        assert!(table.read().is_empty());
-        assert!(table.write().is_empty());
-        assert!(table.read().is_empty());
-    }
-
-    #[test]
-    fn remove_and_take() {
-        let expected = btreeset! {
-            "hello",
-        };
-        let table = sync::AsLock::<&str>::default();
-        {
-            let mut wg = table.write();
-            wg.insert("hello");
-            wg.insert("world");
-            wg.insert("I");
-            assert!(wg.remove("world"));
-            assert_eq!(wg.take("I"), Some("I"));
-            assert_eq!(wg.take("I"), None);
-            assert_eq!(*wg, expected);
-        }
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn append() {
-        let expected = btreeset! {
-            "hello",
-            "world",
-            "name's",
-            "joe",
-        };
-
-        let table = sync::AsLock::<&str>::default();
-        {
-            let map1 = btreeset! {
-                "hello",
-                "world",
-            };
-            let map2 = btreeset! {
-                "name's" ,
-                "joe" ,
-            };
-            let mut wg = table.write();
-            wg.append(map1);
-            wg.append(map2);
-            assert_eq!(*wg, expected);
-        }
-        assert_tables_eq(&table, &expected);
-    }
-
-    #[test]
-    fn retain() {
-        let table = sync::AsLock::new(btreeset! {
-            "hello",
-            "world",
-            "name's",
-            "joe",
-        });
-        table.write().retain(|t| t == &"hello");
-        assert_tables_eq(
-            &table,
-            &btreeset! {
-                "hello",
-            },
-        );
-    }
-
-    #[test]
-    fn debug_str() {
-        let table = sync::AsLock::<i32>::default();
-        {
-            table.write().insert(12);
-        }
-
-        assert_eq!(
-            format!("{table:?}"),
-            "AsLock { num_ops_to_replay: 1, standby_table: {12}, active_table: {12} }",
-        );
-        assert_eq!(
-            format!("{:?}", table.write()),
-            "AsLockWriteGuard { num_ops_to_replay: 0, standby_table: {12} }",
-        );
-        assert_eq!(format!("{:?}", table.read()), "{12}");
-    }
+#[test]
+fn sync_matches_model() {
+    check(sync::AsLock::new, btree_set(KEY, SIZE), op());
 }
