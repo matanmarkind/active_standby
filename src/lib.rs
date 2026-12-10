@@ -91,15 +91,16 @@ pub mod coverage;
 
 pub mod unsync {
 
-    /// Premade structs which wrap standard collection in the active standby
-    /// model. This allows for the API to match `RwLock<T>` while under the hood
-    /// the active standby model works its magic. `AsLockReadGuard` is generic
-    /// since only writes require a special API for `active_standby`.
+    /// The standard collections as tables, with methods such as `push` on
+    /// their write guards from each collection's `*WriteGuardExt` trait. The
+    /// trait must be imported: without it, the guard's `Deref` finds the
+    /// table's own method, and rustc reports a missing `DerefMut` rather than
+    /// suggesting the import.
     ///
     /// # Example
     ///
     /// ```
-    /// use active_standby::unsync::collections::AsVecHandle;
+    /// use active_standby::unsync::collections::{AsVecHandle, VecWriteGuardExt};
     /// use std::thread;
     ///
     /// let table = AsVecHandle::default();
@@ -133,6 +134,8 @@ pub mod unsync {
             AsLockHandle as AsHashSetHandle, AsLockWriteGuard as AsHashSetWriteGuard,
         };
         #[doc(inline)]
+        pub use crate::collections::vec::VecWriteGuardExt;
+        #[doc(inline)]
         pub use crate::collections::vec::unsync::{
             AsLockHandle as AsVecHandle, AsLockWriteGuard as AsVecWriteGuard,
         };
@@ -141,15 +144,16 @@ pub mod unsync {
 }
 
 pub mod sync {
-    /// Premade structs which wrap standard collection in the active standby
-    /// model. This allows for the API to match `RwLock<T>` while under the hood
-    /// the active standby model works its magic. `AsLockReadGuard` is generic
-    /// since only writes require a special API for `active_standby`.
+    /// The standard collections as tables, with methods such as `push` on
+    /// their write guards from each collection's `*WriteGuardExt` trait. The
+    /// trait must be imported: without it, the guard's `Deref` finds the
+    /// table's own method, and rustc reports a missing `DerefMut` rather than
+    /// suggesting the import.
     ///
     /// # Example
     ///
     /// ```
-    /// use active_standby::sync::collections::AsVec;
+    /// use active_standby::sync::collections::{AsVec, VecWriteGuardExt};
     /// use std::sync::Arc;
     /// use std::thread;
     ///
@@ -183,6 +187,8 @@ pub mod sync {
         pub use crate::collections::hashset::sync::{
             AsLock as AsHashSet, AsLockWriteGuard as AsHashSetWriteGuard,
         };
+        #[doc(inline)]
+        pub use crate::collections::vec::VecWriteGuardExt;
         #[doc(inline)]
         pub use crate::collections::vec::sync::{
             AsLock as AsVec, AsLockWriteGuard as AsVecWriteGuard,
