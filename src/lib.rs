@@ -139,8 +139,8 @@ pub mod unsync {
         };
         #[doc(inline)]
         pub use crate::collections::{
-            btreemap::BTreeMapWriteGuardExt, hashmap::HashMapWriteGuardExt,
-            hashset::HashSetWriteGuardExt, vec::VecWriteGuardExt,
+            btreemap::BTreeMapWriteGuardExt, btreeset::BTreeSetWriteGuardExt,
+            hashmap::HashMapWriteGuardExt, hashset::HashSetWriteGuardExt, vec::VecWriteGuardExt,
         };
     }
     pub use crate::primitives::unsync::{AsLockHandle, AsLockReadGuard, AsLockWriteGuard};
@@ -196,8 +196,8 @@ pub mod sync {
         };
         #[doc(inline)]
         pub use crate::collections::{
-            btreemap::BTreeMapWriteGuardExt, hashmap::HashMapWriteGuardExt,
-            hashset::HashSetWriteGuardExt, vec::VecWriteGuardExt,
+            btreemap::BTreeMapWriteGuardExt, btreeset::BTreeSetWriteGuardExt,
+            hashmap::HashMapWriteGuardExt, hashset::HashSetWriteGuardExt, vec::VecWriteGuardExt,
         };
     }
     pub use crate::primitives::sync::{AsLock, AsLockReadGuard, AsLockWriteGuard};
