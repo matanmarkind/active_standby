@@ -101,6 +101,6 @@ pub mod sync {
     pub type AsLockWriteGuard<'w, T> = crate::sync::AsLockWriteGuard<'w, HashSet<T>>;
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 #[path = "hashset_test.rs"]
 mod test;
