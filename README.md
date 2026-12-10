@@ -13,7 +13,7 @@ Users of this crate face 2 choices:
    difference in practice is tiny.
 2. Primitives vs Collections - The crate offers prebuilt collections (e.g.
    `AsVec`) for common data types. Alternatively you can wrap any data using
-   the primitives (and generate macros) yourself.
+   the primitives yourself.
 
 The cost of minimizing contention is:
 1. Memory - There are 2 copies of the data, so that one will always be free.
@@ -59,8 +59,8 @@ reader.join().unwrap();
 ```
 
 For unsync, see the example on `unsync::AsLockHandle`. For collections, see
-`sync::collections` and `unsync::collections`, and to build your own,
-`generate_sync_aslock!` and `generate_unsync_aslockhandle!`.
+`sync::collections` and `unsync::collections`, and to give your own table's
+write guard methods, `WriteGuard`.
 
 # Testing
 
