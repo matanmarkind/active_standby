@@ -83,7 +83,7 @@ pub(crate) mod types;
 mod collections;
 mod primitives;
 
-pub use crate::types::UpdateTables;
+pub use crate::types::{UpdateTables, WriteGuard};
 
 #[cfg(any(loom, miri))]
 #[doc(hidden)]
