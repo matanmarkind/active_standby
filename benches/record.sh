@@ -20,7 +20,8 @@ for _ in {1..12}; do
   gh run view "$run" -R "$repo" > /dev/null 2>&1 && break
   sleep 5
 done
-gh run watch "$run" -R "$repo" --exit-status --interval 60 > /dev/null
+# A failed job uploads no results, and the others still make the record.
+gh run watch "$run" -R "$repo" --interval 60 > /dev/null
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -29,4 +30,4 @@ for dir in "$tmp"/*/; do
   echo "# $(basename "$dir")"
   cat "$dir/bench.txt"
 done > "$record"
-echo "Saved $record"
+echo "Saved $(ls "$tmp" | wc -l) runs to $record"
