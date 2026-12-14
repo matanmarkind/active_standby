@@ -30,9 +30,11 @@ impl Op<BTreeSet<u8>> for BTreeSetOp {
                 assert_eq!(guard.remove(element), model.remove(&element));
             }
             BTreeSetOp::Take(element) => assert_eq!(guard.take(element), model.take(&element)),
-            BTreeSetOp::Append(mut other) => {
-                guard.append(other.clone());
-                model.append(&mut other);
+            BTreeSetOp::Append(mut model_other) => {
+                let mut guard_other = model_other.clone();
+                guard.append(&mut guard_other);
+                model.append(&mut model_other);
+                assert_eq!(guard_other, model_other);
             }
             BTreeSetOp::Retain => {
                 guard.retain(|element| element % 2 == 0);

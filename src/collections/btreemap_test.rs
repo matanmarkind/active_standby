@@ -28,9 +28,11 @@ impl Op<BTreeMap<u8, i32>> for BTreeMapOp {
             BTreeMapOp::RemoveEntry(key) => {
                 assert_eq!(guard.remove_entry(key), model.remove_entry(&key));
             }
-            BTreeMapOp::Append(mut other) => {
-                guard.append(other.clone());
-                model.append(&mut other);
+            BTreeMapOp::Append(mut model_other) => {
+                let mut guard_other = model_other.clone();
+                guard.append(&mut guard_other);
+                model.append(&mut model_other);
+                assert_eq!(guard_other, model_other);
             }
             BTreeMapOp::Retain => {
                 guard.retain(retain_entry);
