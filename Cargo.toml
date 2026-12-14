@@ -50,9 +50,13 @@ debug = "line-tables-only"
 [target.'cfg(loom)'.dependencies]
 loom = "0.7.3"
 
-# Generates the larger loom models in tests/loom.rs.
 [target.'cfg(loom)'.dev-dependencies]
+# Generates the larger loom models in tests/loom.rs.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# Not used directly; caps the coroutine crate loom runs its threads on. From
+# 0.8.14 a failing model's other threads drop loom objects after loom tears
+# down, which aborts, so loom_mutants reports caught mutants as BROKEN.
+generator = ">=0.8, <0.8.14"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
