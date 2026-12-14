@@ -657,19 +657,40 @@ impl<T> AsLockWriteGuard<'_, T> {
         &mut self,
         update: impl Fn(&mut T) -> R + 'static + Sized + Send,
     ) -> R {
-        // Poisoned until the update returns (see `Writer::poisoned`). Once
-        // poisoned it stays so, even if the caller caught the panic and kept
-        // using this guard, or the guard would publish a half-updated table.
-        assert!(!self.writer.poisoned, "{POISONED}");
-        self.writer.poisoned = true;
-        let res = update(&mut self.data);
-        self.writer.poisoned = false;
+        WriteGuard::update_tables_closure(self, update)
+    }
 
-        self.writer.ops_to_replay.push(Box::new(move |table| {
-            update(table);
-        }));
+    /// Like `update_tables_closure`, but `update` also takes `args` by value:
+    /// cloned for the first table and moved into the second, so that `update`
+    /// can consume them (e.g. `Vec::push`) with one clone rather than two.
+    ///
+    /// If `update` panics, none of this guard's updates are published, and
+    /// the lock is poisoned (see `AsLock::write`).
+    ///
+    /// # Panics
+    ///
+    /// If an earlier update through this guard panicked partway, and the panic
+    /// was caught: the table is already half-updated, so the lock is poisoned.
+    pub fn update_tables_with<A, R>(
+        &mut self,
+        args: A,
+        update: impl Fn(&mut T, A) -> R + 'static + Send,
+    ) -> R
+    where
+        A: 'static + Clone + Send,
+    {
+        WriteGuard::update_tables_with(self, args, update)
+    }
+}
 
-        res
+impl<T> WriteGuard for AsLockWriteGuard<'_, T> {
+    type Table = T;
+
+    fn update_tables<'a, R>(
+        &'a mut self,
+        update: impl UpdateTables<'a, T, R> + 'static + Send,
+    ) -> R {
+        AsLockWriteGuard::update_tables(self, update)
     }
 }
 
