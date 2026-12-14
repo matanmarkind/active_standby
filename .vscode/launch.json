@@ -21,7 +21,7 @@
                 }
             },
             "args": [
-                "unsync::aslockhandle::test::debug_str"
+                "primitives::unsync::test::debug_str"
             ],
             "cwd": "${workspaceFolder}"
         },
@@ -36,6 +36,9 @@
                     "--test=loom",
                     "--package=active_standby"
                 ],
+                "env": {
+                    "RUSTFLAGS": "--cfg loom"
+                },
                 "filter": {
                     "name": "loom",
                     "kind": "test"
