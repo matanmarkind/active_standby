@@ -178,8 +178,10 @@ type BlockingReaders = std::collections::HashMap<
 /// assert_eq!(*handle.read()[0], 2);
 /// ```
 pub struct AsLockHandle<T> {
-    writer: Arc<Mutex<Writer<T>>>,
+    // Declared before `writer`, so the Writer outlives all Readers (see
+    // `Writer::drop`).
     reader: Reader<T>,
+    writer: Arc<Mutex<Writer<T>>>,
 
     // Make un-sync.
     _not_sync: std::cell::UnsafeCell<fn(&T)>,
@@ -409,8 +411,8 @@ impl<T> AsLockHandle<T> {
         let reader = writer.new_reader();
 
         AsLockHandle {
-            writer: Arc::new(Mutex::new(writer)),
             reader,
+            writer: Arc::new(Mutex::new(writer)),
             _not_sync: std::cell::UnsafeCell::new(|_| {}),
             _send_like_arc_rwlock: std::marker::PhantomData,
         }
@@ -492,7 +494,6 @@ impl<T> AsLockHandle<T> {
         for op in writer.ops_to_replay.drain(..) {
             op(&mut standby_table);
         }
-        writer.ops_to_replay.clear();
         writer.poisoned = false;
 
         AsLockWriteGuard {
@@ -550,8 +551,8 @@ impl<T> Clone for AsLockHandle<T> {
             .lock_unless(|| self.writer_waits_on_this_thread())
             .new_reader();
         AsLockHandle {
-            writer,
             reader,
+            writer,
             _not_sync: std::cell::UnsafeCell::new(|_| {}),
             _send_like_arc_rwlock: std::marker::PhantomData,
         }
