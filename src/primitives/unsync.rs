@@ -140,8 +140,6 @@ type BlockingReaders = std::collections::HashMap<
     std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
 >;
 
-/// Public primitive for building lockless `active_standby` data structures.
-///
 /// Like `Arc<RwLock>`, but not `Sync`: each thread/task should get its own
 /// handle, via `clone`.
 ///
