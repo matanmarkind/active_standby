@@ -431,6 +431,11 @@ impl<T> AsLockHandle<T> {
     }
 
     /// Obtain a read guard to the active table. This is wait free.
+    ///
+    /// # Panics
+    ///
+    /// If this handle already has a read guard. For a second guard at once,
+    /// use another handle.
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
         self.reader.read()
     }
