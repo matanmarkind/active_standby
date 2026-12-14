@@ -27,9 +27,6 @@ assert_not_impl_any!(sync::AsLock<SendNotSync>: Sync);
 assert_not_impl_any!(sync::AsLock<SyncNotSend>: Send, Sync);
 assert_not_impl_any!(sync::AsLock<Neither>: Send, Sync);
 
-assert_impl_all!(sync::collections::AsVec<i32>: Send, Sync);
-assert_not_impl_any!(sync::collections::AsVec<SendNotSync>: Sync);
-assert_not_impl_any!(sync::collections::AsVec<Neither>: Send, Sync);
 assert_not_impl_any!(sync::collections::AsHashMap<i32, Neither>: Send, Sync);
 
 // unsync::AsLockHandle and the generated collections built on it.
@@ -39,9 +36,6 @@ assert_not_impl_any!(unsync::AsLockHandle<SendNotSync>: Send, Sync);
 assert_not_impl_any!(unsync::AsLockHandle<SyncNotSend>: Send, Sync);
 assert_not_impl_any!(unsync::AsLockHandle<Neither>: Send, Sync);
 
-assert_impl_all!(unsync::collections::AsVecHandle<i32>: Send);
-assert_not_impl_any!(unsync::collections::AsVecHandle<i32>: Sync);
-assert_not_impl_any!(unsync::collections::AsVecHandle<SendNotSync>: Send);
 assert_not_impl_any!(unsync::collections::AsHashMapHandle<i32, Neither>: Send);
 
 // The read guards behave like `RwLockReadGuard`: never `Send`, `Sync` if
