@@ -174,8 +174,8 @@ const MUTANTS: &[Mutant] = &[
         name: "unsync_writer_fence_acqrel",
         file: UNSYNC,
         kill: Kill::Race,
-        old: "// reordered after a later load.\n            fence(Ordering::SeqCst);",
-        new: "// reordered after a later load.\n            fence(Ordering::AcqRel);",
+        old: "Ordering::Release);\n            fence(Ordering::SeqCst);",
+        new: "Ordering::Release);\n            fence(Ordering::AcqRel);",
     },
     Mutant {
         name: "unsync_table_load_relaxed",

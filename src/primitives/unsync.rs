@@ -1,35 +1,19 @@
-/// This contains the primitives for building the unsync interface for
-/// `active_standby`. The public interface is made up of:
-/// - `AsLockHandle` - analagous to Arc<RwLock>.
-/// - `AsLockWriteGuard` - analagous to `RwLockAsLockWriteGuard`.
-/// - `AsLockReadGuard` - analagous to `RwLockReadGuard`.
-///
-/// A high level outline of how this is achieved and the required invariants to
-/// guarantee safety:
-///
-/// To avoid the need for expensive synchronization, and guarantee the reader is
-/// never blocked each reader will contain:
-/// 1. An epoch counter, which is used for synchronization. This prevents Reader
-///    from being Sync, requiring each task/thread to have its own Reader.
-/// 2. A pointer to the `active_table` which is always usable.
-///
-/// This simplicity pushes the synchronization complexity onto the Writer, who
-/// must handle the following responsibilities:
-/// 1. Updating both tables. This involves mutating the standby table as updates
-///    come in and storing updates to replay on the other table.
-/// 2. Swapping the tables. This involves iterating over all readers and
-///    updating the table they point to.
-/// 3. The Writer must then wait to perform more updates until the new standby
-///    table is free. The Readers only synchronize by incrementing their epoch
-///    counter to allow the Writer to act properly.
-/// 4. Create new Readers.
-///
-/// In order to wrap these together we expose the `AsLockHandle`, which is Send,
-/// but not Sync, since each one holds its own reader. `AsLockHandle` must
-/// guarantee that calls to Writer, which is shared between are tasks/threads,
-/// are single threaded, as Writer does update the systems state. `AsLockHandle`
-/// must also guarantee that Writer outlives all Readers since Writer owns the
-/// tables.
+//! How do readers and writers coordinate which table is active and which is
+//! standby?
+//! - Each handle has its own reader, holding the active table and an epoch,
+//!   which is odd while it has a read guard.
+//! - A write guard holds a mutex lock, so there can only be 1 at a time.
+//!
+//! The reader side of the handshake:
+//! - Read guard creation: increment its epoch (odd), load the table.
+//! - Read guard drop: increment its epoch (even).
+//!
+//! The writer side of the handshake:
+//! - Write guard drop: for each reader, swap their table then record the epoch.
+//! - Write guard creation: wait for all readers to be off the standby table,
+//!   based on the epoch recorded in the previous drop.
+//!
+//! Atomic orderings are validated with loom, see `tests/README.md`.
 #[cfg(any(loom, miri))]
 use crate::coverage;
 use crate::types::*;
@@ -39,9 +23,7 @@ use std::fmt;
 struct TableAndEpoch<T> {
     table: AtomicPtr<TrackedCell<T>>,
     // Only grows, by 2 per guard, which the Writer's wait relies on (see
-    // `await_standby_table_free`). A usize could wrap on a 32-bit target,
-    // within an hour at a guard per microsecond. A u64 can't in practice: a
-    // guard every nanosecond would take centuries.
+    // `await_standby_table_free`). A u64 so that it can't wrap in practice.
     epoch: AtomicU64,
 }
 
@@ -54,18 +36,15 @@ type ReadersList<T> = Arc<Mutex<Readers<T>>>;
 
 /// Every live Reader, by id.
 ///
-/// Ids are never reused, so an id the Writer recorded in `blocking_readers`
-/// refers to that same reader for as long as it lives, and to none once it is
-/// dropped. A reused id would make the Writer wait on whichever new reader got
-/// it, which starts at epoch 0, so the Writer would hang until that reader took
-/// enough guards to pass the old reader's epoch, possibly forever.
+/// Ids are never reused, so that an id in `Writer::blocking_readers` can't come
+/// to name a new reader, which starts at epoch 0, and which the Writer could
+/// wait on forever.
 ///
-/// A `BTreeMap`, not a `HashMap`, so that readers are visited in the same order
-/// every time (see `BlockingReaders`).
+/// A `BTreeMap` so that readers are visited in the same order every time (see
+/// `BlockingReaders`).
 struct Readers<T> {
     by_id: BTreeMap<u64, Arc<TableAndEpoch<T>>>,
-    // A u64 can't overflow in practice: a new reader every nanosecond would
-    // take centuries.
+    // A u64 so that it can't overflow in practice.
     next_id: u64,
     // Set while the Writer waits for readers, for `writer_waits_on_this_thread`.
     #[cfg(debug_assertions)]
@@ -88,8 +67,6 @@ impl<T> Readers<T> {
     fn this_thread_holds_stale_guard(&self) -> bool {
         holds_read_guard(|epoch, table| {
             self.by_id.values().any(|reader| {
-                // Relaxed: swaps store `table` under the readers lock, which
-                // the caller holds.
                 std::ptr::from_ref(&reader.epoch) as usize == epoch
                     && reader.table.load(Ordering::Relaxed) as usize != table
             })
@@ -108,22 +85,16 @@ impl<T> Readers<T> {
 /// Interface used to gain non-blocking read access to one of the tables. One
 /// per thread/task, not meant to be sync.
 struct Reader<T> {
-    // This readers state. Put behind an Arc since it is shared with the Writer
-    // which must update the table on swap and read the epoch to synchronize.
+    // Shared with the Writer, which swaps the table and reads the epoch.
     sync_state: Arc<TableAndEpoch<T>>,
 
     // Used to remove self from `readers` on drop.
     id: u64,
-
-    // List of all readers, used on Drop.
     readers: ReadersList<T>,
 }
 
-/// Guard used for obtaining const access to the active table.
+/// Guard used for reading the active table.
 pub struct AsLockReadGuard<'r, T> {
-    // Read by callers when dereferenceing the table. Tracked so that loom can
-    // check that the Writer never mutates it at the same time (see
-    // `TrackedCell`).
     active_table: TrackedRef<'r, T>,
 
     // Incremented on Drop.
@@ -137,79 +108,42 @@ pub struct AsLockReadGuard<'r, T> {
 const POISONED: &str =
     "AsLockHandle is poisoned: an update panicked partway through, so the two tables may differ";
 
-/// Interface for mutating the state of the system, primarily for updating the
-/// tables.
+/// The state shared by all handles, behind the lock that keeps writes single
+/// threaded.
 struct Writer<T> {
-    // The 2 tables. Writer owns the tables and so must outlive all Readers.
-    // These are created on Writer construction, and while they are swapped,
-    // they always point only to the 2 tables initially passed in, meaning they
-    // remain valid pointers until Writer is dropped, which frees them.
-    //
-    // These are raw pointers (from `Box::into_raw`) rather than `Box<T>`
-    // because Readers hold pointers into the tables. Moving or swapping a
-    // `Box` asserts unique access to its contents, which would invalidate
-    // those pointers (undefined behavior, caught by Miri).
-    //
-    // Each table is a `TrackedCell`, so that loom can check that readers and
-    // the Writer never use the same one at once.
+    // Freed when the Writer is dropped, so it must outlive all Readers. Raw
+    // pointers rather than `Box`es, since moving a `Box` asserts unique access
+    // to its contents, invalidating the Readers' pointers into it.
     active_table: *mut TrackedCell<T>,
     standby_table: *mut TrackedCell<T>,
 
-    // Log of operations to be performed on the second table.
-    //
-    // During an AsLockWriteGuard's lifetime, it mutates the standby table, but leaves
-    // the active one constant for reads. These tables are then swapped when
-    // the AsLockWriteGuard is dropped. Therefore, the next time an AsLockWriteGuard is
-    // created, the standby table it points to will still need to have these
-    // updates applied to it to keep the tables sychronized.
     ops_to_replay: OpsToReplay<T>,
 
-    // Set while an update is being applied to a table, and cleared once it
-    // returns. It only stays set if the update panicked partway through,
-    // which may leave that table half-updated, so that the two tables differ.
-    // The AsLockWriteGuard then doesn't swap the tables, so readers keep the
-    // active table, which the update never touched, and every later `write`
-    // panics.
-    //
-    // A panic while an AsLockWriteGuard is held, but outside an update,
-    // leaves both tables whole, so it doesn't poison the lock.
+    // Set while an update is applied to a table, so it stays set only if the
+    // update panicked, possibly leaving the tables different. The write guard
+    // then doesn't swap the tables, and every later `write` panics.
     poisoned: bool,
 
-    // List of all readers. Used for:
-    // - Creating new readers.
-    // - Blocking AsLockWriteGuard creation due to existing reads.
-    // - Updating the active_table on swap.
     readers: ReadersList<T>,
 
-    // A record of readers and their epoch after the most recent swap.
-    //
-    // Filled by the AsLockWriteGuard when it is dropped, and used by the Writer to
-    // block creation of a new AsLockWriteGuard until there are no AsLockReadGuards left
-    // pointing to the standby table.
-    //
-    // {reader_id : first_epoch_after_swap}, only for readers that held a guard
-    // at the swap, so every epoch here is odd.
+    // {reader_id : epoch at the last swap}, for readers that held a guard then
+    // (so every epoch is odd). `write` waits for each to move past it.
     blocking_readers: BlockingReaders,
 }
 
-/// A fixed hasher instead of std's random one, so the map is iterated in the
-/// same order every time. Each entry visited is an atomic load, and loom needs
-/// every execution of a model to perform the same loads in the same order. The
-/// keys are our own reader ids, so the hash flooding protection a random hasher
-/// gives isn't needed.
+/// A fixed hasher, so the map is iterated in the same order every time: loom
+/// needs every execution of a model to perform the same loads in the same
+/// order.
 type BlockingReaders = std::collections::HashMap<
     u64,
     u64,
     std::hash::BuildHasherDefault<std::collections::hash_map::DefaultHasher>,
 >;
 
-/// Public primitive for building lockess `active_standby` data structures. Give
-/// users both read and write access to the tables.
+/// Public primitive for building lockless `active_standby` data structures.
 ///
-/// It is worth noting that this data structure should not be shared across
-/// threads/tasks. Rather think of it as closer to a parallel of `Arc<RwLock>`
-/// than a plain `RwLock`. Meaning that each thread/task should get its own
-/// `AsLockHandle` (via clone).
+/// Like `Arc<RwLock>`, but not `Sync`: each thread/task should get its own
+/// handle, via `clone`.
 ///
 /// # Example
 ///
@@ -252,84 +186,32 @@ pub struct AsLockHandle<T> {
     // Make un-sync.
     _not_sync: std::cell::UnsafeCell<fn(&T)>,
 
-    // Make `Send` only when `Arc<RwLock<T>>` would be, i.e. `T: Send + Sync`.
-    // Handles on different threads read the same table concurrently (needs
-    // `Sync`) and any of them may update it or drop it last (needs `Send`).
-    // Without this, the `AtomicPtr<T>` in each Reader, which is `Send + Sync`
-    // for any `T`, would only require `T: Send`.
+    // `Send` only when `Arc<RwLock<T>>` would be. Without this, `AsLockHandle`
+    // would be `Send` whenever `T: Send`.
     _send_like_arc_rwlock: std::marker::PhantomData<std::sync::Arc<std::sync::RwLock<T>>>,
 }
 
-/// Interface for updating the tables. Produced by the `AsLockHandle`, not the
-/// Writer.
+/// Guard used for updating the tables.
 pub struct AsLockWriteGuard<'w, T> {
     writer: MutexGuard<'w, Writer<T>>,
 
-    // The standby table. `write` waited for all readers to leave it, and none
-    // can start using it until the swap in `drop`, so this is the only
-    // reference to it.
+    // No reader uses the standby table until the swap in `drop`.
     standby_table: TrackedMut<'w, T>,
 }
 
 impl<T> Reader<T> {
-    /// Obtain a read guard with which to inspect the active table.
-    ///
-    /// This should never block free since there is nothing to lock, and the
-    /// Writer is responsible for never mutating the table that an `AsLockReadGuard`
-    /// points to.
-    ///
-    /// The steps involved are:
-    /// 1. Arc dereference to shared state.
-    /// 2. `AtomicU64` increment to lock the table.
-    /// 3. `AtomicPtr` load to the table.
+    /// Obtain a read guard to the active table. This never blocks.
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
-        // 1. Load the shared state.
         let TableAndEpoch { table, epoch } = &*self.sync_state;
-
-        // 2. Lock the active table.
-        //
-        // Relaxed: only the thread holding this reader's handle stores `epoch`,
-        // and moving the handle synchronizes.
         let old_epoch = epoch.load(Ordering::Relaxed);
         assert_eq!(old_epoch % 2, 0, "Reader is not reentrant");
 
-        // The reader must update the epoch before taking the table. This
-        // effectively locks the active_table, making it safe for the reader to
-        // proceed knowing that the Writer will not be able to access this table
-        // until epoch is incremented again.
-        //
-        // This is one half of a handshake with the Writer's swap (see
-        // `AsLockWriteGuard::drop`). Each side stores one location and then
-        // loads the other's: we store `epoch` then load `table`, the Writer
-        // stores `table` then loads `epoch`. A SeqCst fence between the store
-        // and the load, on both sides, guarantees at least one side sees the
-        // other's store: either the Writer sees our odd epoch and waits for
-        // us, or we load the new table. Without the fences both loads could
-        // miss, and we'd read the table the Writer is about to mutate. Fences
-        // rather than SeqCst accesses because loom only models the former
-        // (see the TODO in `sync::AsLock::read`).
-        //
-        // Release: a Writer may see this odd epoch but not the even one our
-        // previous guard's drop stored, so this store must publish that guard's
-        // reads.
+        // This is part of the handshake (see the TODO in `sync::AsLock::read`).
         epoch.store(old_epoch + 1, Ordering::Release);
         fence(Ordering::SeqCst);
 
-        // 3. Atomic load of the active table. The actual dereference will
-        //    happen when the user makes use the the AsLockReadGuard.
-        //
-        // SAFETY: Memory safety (valid pointer) is guaranteed by
-        // AsLockHandle/Writer, which enforce that the tables are created before
-        // any Reader exists and dropped only after all readers. Further the
-        // tables themselves are never moved in memory.
-        //
-        // SAFETY: Thread safety is what must be handled by us manually. The
-        // `epoch` counter by the Reader and `await_standby_table_free` by the
-        // Writer.
-        //
-        // Acquire, to pair with the Writer's Release swap so that we see the
-        // updates it made to this table. The handshake's ordering comes from
-        // the fence above, so this needn't be SeqCst.
+        // SAFETY: The tables live until the Writer is dropped, which outlives
+        // all Readers.
         let active_table = unsafe { &*table.load(Ordering::Acquire) };
         #[cfg(debug_assertions)]
         track_read_guard(
@@ -337,8 +219,8 @@ impl<T> Reader<T> {
             std::ptr::from_ref(active_table) as usize,
         );
         AsLockReadGuard {
-            // SAFETY: See above: the epoch keeps the Writer from mutating this
-            // table until the guard is dropped.
+            // SAFETY: The odd epoch keeps the Writer from mutating this table
+            // until the guard is dropped.
             active_table: unsafe { active_table.read() },
             epoch,
             _not_send: std::marker::PhantomData,
@@ -372,13 +254,8 @@ impl<T> Drop for AsLockReadGuard<'_, T> {
     fn drop(&mut self) {
         // The writer may mutate the table as soon as the epoch says we're done.
         self.active_table.end();
-        // Relaxed: this thread stored the odd epoch when it took the guard.
         let old_epoch = self.epoch.load(Ordering::Relaxed);
         debug_assert_eq!(old_epoch % 2, 1);
-        // Release is required: it pairs with the Writer's Acquire loads of
-        // `epoch`, so once the Writer sees this store, our reads of the table
-        // happen before its next mutation of it. With Relaxed, those reads
-        // could still be in progress while the Writer mutates the table.
         self.epoch.store(old_epoch + 1, Ordering::Release);
         #[cfg(debug_assertions)]
         untrack_read_guard(std::ptr::from_ref(self.epoch) as usize);
@@ -398,10 +275,8 @@ impl<T: fmt::Debug> fmt::Debug for AsLockReadGuard<'_, T> {
     }
 }
 
-// SAFETY: The raw table pointers are the only reason Writer isn't
-// automatically `Send`. Writer owns the tables exactly like the `Box<T>`s they
-// came from, so it is `Send` under the same condition as `Box<T>`. All other
-// fields are `Send`.
+// SAFETY: Writer owns the tables like the `Box`es they came from, so it is
+// `Send` under the same condition.
 unsafe impl<T: Send> Send for Writer<T> {}
 
 impl<T> Drop for Writer<T> {
@@ -431,11 +306,8 @@ impl<T> Writer<T> {
         }
     }
 
-    /// Creates a new `Reader`.
-    ///
-    /// Note that `Reader` creation is somewhat delicate since if it races with
-    /// a swap, we may have a `Reader` pointing to the `standby_table`. This is
-    /// covered though since Writer single threaded (enforced by `AsLockHandle`).
+    /// Creates a new `Reader`. Takes `&mut self` so that it can't race a swap
+    /// and point the new Reader at the standby table.
     pub fn new_reader(&mut self) -> Reader<T> {
         #[cfg(any(loom, miri))]
         if !self.blocking_readers.is_empty() {
@@ -465,9 +337,7 @@ impl<T> Writer<T> {
         unsafe { (*self.standby_table).read() }
     }
 
-    /// Hangs until the standby table is free of `AsLockReadGuards` which point to it.
-    /// This means that the Writer can produce an `AsLockWriteGuard` to it and perform
-    /// updates.
+    /// Hangs until no `AsLockReadGuard` points to the standby table.
     fn await_standby_table_free(&mut self) {
         #[cfg(any(loom, miri))]
         if self.blocking_readers.len() >= 2 {
@@ -488,9 +358,6 @@ impl<T> Writer<T> {
                         coverage::hit(coverage::Event::WaitEndedOnReaderDropped);
                         return false;
                     }
-                    // Acquire is required, to pair with the Release store in
-                    // `AsLockReadGuard::drop` (see there), or in `Reader::read`
-                    // if the next guard was already taken.
                     Some(table_and_epoch) => table_and_epoch.epoch.load(Ordering::Acquire),
                 };
 
@@ -509,8 +376,6 @@ impl<T> Writer<T> {
             if !self.blocking_readers.is_empty() {
                 #[cfg(any(loom, miri))]
                 coverage::hit(coverage::Event::WriteBlocked);
-                // Instead of just busy looping we will (potentially) yield this
-                // thread and come back when the OS returns to us.
                 spin_loop();
             }
         }
@@ -567,10 +432,7 @@ impl<T> AsLockHandle<T> {
         false
     }
 
-    /// Obtain a read guard with which to inspect the active table.
-    ///
-    /// This is wait free since there is nothing to lock, and the Writer is
-    /// responsible for never mutating the table that an `AsLockReadGuard` points to.
+    /// Obtain a read guard to the active table. This is wait free.
     pub fn read(&self) -> AsLockReadGuard<'_, T> {
         self.reader.read()
     }
@@ -578,8 +440,7 @@ impl<T> AsLockHandle<T> {
     /// Create a `AsLockWriteGuard` which is used to update the underlying tables.
     ///
     /// This function may be slow because:
-    /// 1. Another `AsLockWriteGuard` exists. In practice this means lock contention on
-    ///    `writer`.
+    /// 1. Another `AsLockWriteGuard` exists.
     /// 2. A `AsLockReadGuard` still points to the standby table, meaning that this
     ///    `AsLockReadGuard` came into existence before the last `AsLockWriteGuard` was
     ///    dropped.
@@ -607,10 +468,7 @@ impl<T> AsLockHandle<T> {
         let mut mg = self
             .writer
             .lock_unless(|| self.writer_waits_on_this_thread());
-        // Explicitly cast MutexGuard into Writer in order for split borrowing
-        // to work. Without this line the compiler thinks that the borrow of
-        // standby_table and ops_to_replay are conflicting mutable borrows
-        // https://doc.rust-lang.org/nomicon/borrow-splitting.html
+        // Deref the guard once, so that its fields can be borrowed separately.
         let writer: &mut Writer<_> = &mut mg;
         assert!(!writer.poisoned, "{POISONED}");
         #[cfg(debug_assertions)]
@@ -619,10 +477,6 @@ impl<T> AsLockHandle<T> {
             "{STALE_READ_GUARD}"
         );
 
-        // Wait until the standby table is free of AsLockReadGuards so it is safe to
-        // update. The Acquire loads of `epoch`, here and in
-        // `AsLockWriteGuard::drop`, keep the mutations below from being moved
-        // before them, by the compiler or the CPU.
         writer.await_standby_table_free();
 
         // SAFETY: The pointer is valid for the Writer's lifetime, we hold the
@@ -671,8 +525,7 @@ where
     T: Default + Clone,
 {
     /// Clones one `T::default()` rather than calling it twice, because two
-    /// defaults can differ: each `HashMap::default()` gets its own random
-    /// hasher, so the two tables would iterate in different orders.
+    /// defaults can differ (e.g. `HashMap`'s random hasher).
     fn default() -> AsLockHandle<T> {
         Self::new(T::default())
     }
@@ -723,9 +576,6 @@ where
             // The standby table below may be half-updated.
             d.field("poisoned", &true);
         }
-        // No nead to `await_standby_table_free` since this is a read, so
-        // doesn't interfere with other readers, and is under the write lock,
-        // so protected from data races.
         d.field("standby_table", &*writer.standby_ref())
             .field("active_table", &*self.read())
             .finish()
@@ -733,15 +583,13 @@ where
 }
 
 impl<T> AsLockWriteGuard<'_, T> {
-    /// Takes an update which will change the state of the underlying data. This
-    /// is done through the interface of `UpdateTables`.
+    /// Takes an update which will change the state of the underlying data.
     ///
     /// Users should never use the return value to directly mutate the tables,
     /// since this will lead to them going out of sync.
     ///
-    /// The update passed in must be valid for 'static because it will outlive
-    /// the `AsLockWriteGuard` taking the update, so we can't make any limitations on
-    /// it.
+    /// The update must be `'static` because it is replayed after this guard is
+    /// dropped.
     ///
     /// If `apply_first` panics, none of this guard's updates are published,
     /// and the lock is poisoned (see `AsLockHandle::write`).
@@ -754,9 +602,7 @@ impl<T> AsLockWriteGuard<'_, T> {
         &'a mut self,
         mut update: impl UpdateTables<'a, T, R> + 'static + Sized + Send,
     ) -> R {
-        // Poisoned until the update returns (see `Writer::poisoned`). Once
-        // poisoned it stays so, even if the caller caught the panic and kept
-        // using this guard, or the guard would publish a half-updated table.
+        // Poisoned until the update returns (see `Writer::poisoned`).
         assert!(!self.writer.poisoned, "{POISONED}");
         self.writer.poisoned = true;
         let res = update.apply_first(&mut self.standby_table);
@@ -770,13 +616,9 @@ impl<T> AsLockWriteGuard<'_, T> {
     }
 
     /// Like `update_tables` but allows the user to pass a closure for
-    /// convenience. Only allows return values that own their data.
-    ///
-    /// This is deliberate. A return value borrowing the table with the
-    /// guard's lifetime (as `UpdateTables<'a, ..>` allows) can be a `&mut`
-    /// into one table, and writing through it changes only that table, so the
-    /// tables diverge (see the `UpdateTables` docs). The closure API stays
-    /// owned-only rather than widen that opening for a convenience.
+    /// convenience. Only allows return values that own their data, since a
+    /// borrowed one could be a `&mut` into one table, letting the tables
+    /// diverge (see `UpdateTables`).
     ///
     /// If `update` panics, none of this guard's updates are published, and
     /// the lock is poisoned (see `AsLockHandle::write`).
@@ -833,52 +675,26 @@ impl<T> Drop for AsLockWriteGuard<'_, T> {
         // Readers may use the table as soon as the tables are swapped.
         self.standby_table.end();
 
-        // Explicitly cast mg into the InnerWriter that it guards in order for
-        // split borrowing to work. Without this line the compiler thinks that
-        // the usage of readers and blocking_readers are conflicting mutable borrows
-        // https://doc.rust-lang.org/nomicon/borrow-splitting.html
+        // Deref the guard once, so that its fields can be borrowed separately.
         let writer: &mut Writer<_> = &mut self.writer;
 
-        // An update panicked partway, so the standby table may be
-        // half-updated. Don't publish it: readers keep the active table, which
-        // this guard never touched (see `Writer::poisoned`).
+        // Don't publish a half-updated table (see `Writer::poisoned`).
         if writer.poisoned {
             return;
         }
 
         assert!(writer.blocking_readers.is_empty());
-
-        // Swap the active and standby tables according to the Writer's
-        // accounting.
         std::mem::swap(&mut writer.active_table, &mut writer.standby_table);
 
         for (&id, table_and_epoch) in &writer.readers.lock().by_id {
-            // Swap the active table for each Reader.
-            //
-            // Release: a Reader that loads the new pointer must see our updates
-            // to that table.
+            // This is part of the handshake.
             table_and_epoch
                 .table
                 .store(writer.active_table, Ordering::Release);
-
-            // Make sure that swap occurs before recording the epoch. This is the
-            // Writer's half of the handshake in `Reader::read`, and must be a
-            // SeqCst fence: Acquire/Release can't keep a store from being
-            // reordered after a later load.
             fence(Ordering::SeqCst);
 
-            // Once the tables have been swapped, record the epoch of each
-            // reader so that we will know if it is safe to update the new
-            // standby table.
-            //
-            // Acquire is required: if the epoch is even, the next write
-            // mutates this reader's old table without waiting, so this load
-            // must pair with the Release in `AsLockReadGuard::drop` to order
-            // the reader's reads before that.
             let first_epoch_after_swap = table_and_epoch.epoch.load(Ordering::Acquire);
             if first_epoch_after_swap % 2 != 0 {
-                // If the epoch is even, it means that there is no AsLockReadGuard
-                // active.
                 writer.blocking_readers.insert(id, first_epoch_after_swap);
             }
         }
