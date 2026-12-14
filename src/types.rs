@@ -28,7 +28,9 @@ pub(crate) const REENTRANT: &str =
 
 // The addresses of the `Mutex`es this thread holds, so that locking one again
 // panics instead of deadlocking. The writer lock is held by write guards, which
-// are `!Send`, so this list is exact.
+// are `!Send`, so this list is exact. Once destroyed it is skipped, since
+// accessing it would panic and abort a later thread local's destructor that
+// locks; relocking there deadlocks instead.
 #[cfg(not(loom))]
 std::thread_local! {
     static HELD: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -43,7 +45,8 @@ pub(crate) const STALE_READ_GUARD: &str = "this thread holds a read guard taken 
 
 // Each thread's live read guards, as the addresses of what the writer waits
 // on (the slot) and of their table, so that waiting on one panics instead of
-// deadlocking. Exact, since read guards are `!Send`.
+// deadlocking. Exact, since read guards are `!Send`. Skipped once destroyed, as
+// `HELD` is.
 #[cfg(all(debug_assertions, not(loom)))]
 std::thread_local! {
     static READ_GUARDS: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -55,12 +58,12 @@ loom::thread_local! {
 
 #[cfg(debug_assertions)]
 pub(crate) fn track_read_guard(slot: usize, table: usize) {
-    READ_GUARDS.with(|guards| guards.borrow_mut().push((slot, table)));
+    let _ = READ_GUARDS.try_with(|guards| guards.borrow_mut().push((slot, table)));
 }
 
 #[cfg(debug_assertions)]
 pub(crate) fn untrack_read_guard(slot: usize) {
-    READ_GUARDS.with(|guards| {
+    let _ = READ_GUARDS.try_with(|guards| {
         let mut guards = guards.borrow_mut();
         let i = guards.iter().position(|&(s, _)| s == slot).unwrap();
         guards.swap_remove(i);
@@ -71,7 +74,9 @@ pub(crate) fn untrack_read_guard(slot: usize) {
 /// `READ_GUARDS`), for which `f` is true.
 #[cfg(debug_assertions)]
 pub(crate) fn holds_read_guard(f: impl Fn(usize, usize) -> bool) -> bool {
-    READ_GUARDS.with(|guards| guards.borrow().iter().any(|&(slot, table)| f(slot, table)))
+    READ_GUARDS
+        .try_with(|guards| guards.borrow().iter().any(|&(slot, table)| f(slot, table)))
+        .unwrap_or(false)
 }
 
 #[derive(Default)]
@@ -93,12 +98,12 @@ impl<T> Mutex<T> {
     /// mutex, also panics once `would_deadlock` returns true.
     pub fn lock_unless(&self, would_deadlock: impl Fn() -> bool) -> MutexGuard<'_, T> {
         let addr = std::ptr::from_ref(self) as usize;
-        assert!(
-            !HELD.with(|held| held.borrow().contains(&addr)),
-            "{REENTRANT}"
-        );
+        let reentrant = HELD
+            .try_with(|held| held.borrow().contains(&addr))
+            .unwrap_or(false);
+        assert!(!reentrant, "{REENTRANT}");
         let inner = self.acquire(would_deadlock);
-        HELD.with(|held| held.borrow_mut().push(addr));
+        let _ = HELD.try_with(|held| held.borrow_mut().push(addr));
         MutexGuard { inner, addr }
     }
 
@@ -139,7 +144,7 @@ impl<T> Mutex<T> {
 
 impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
-        HELD.with(|held| {
+        let _ = HELD.try_with(|held| {
             let mut held = held.borrow_mut();
             let i = held.iter().position(|&addr| addr == self.addr).unwrap();
             held.swap_remove(i);

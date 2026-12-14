@@ -93,6 +93,35 @@ fn waiting_for_a_write_that_waits_on_this_thread_panics() {
 }
 
 #[test]
+fn usable_from_a_thread_local_destructor() {
+    struct WritesOnDrop(AsLockHandle<i32>);
+    impl Drop for WritesOnDrop {
+        fn drop(&mut self) {
+            self.0.write().update_tables_closure(|table| *table += 1);
+            assert_eq!(*self.0.read(), 1);
+        }
+    }
+    std::thread_local! {
+        static LATE: std::cell::Cell<Option<WritesOnDrop>> = const { std::cell::Cell::new(None) };
+    }
+
+    let table = AsLockHandle::<i32>::default();
+    let handle = table.clone();
+    std::thread::spawn(move || {
+        // On Linux, thread locals are destroyed in the reverse order of their
+        // first use, so `LATE`'s destructor runs after the lock's own thread
+        // locals are destroyed.
+        LATE.with(|_| {});
+        drop(handle.write());
+        drop(handle.read());
+        LATE.set(Some(WritesOnDrop(handle)));
+    })
+    .join()
+    .unwrap();
+    assert_eq!(*table.read(), 1);
+}
+
+#[test]
 fn publish_update() {
     let table = AsLockHandle::<Vec<i32>>::new(vec![]);
     assert_eq!(table.read().len(), 0);
