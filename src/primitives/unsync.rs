@@ -343,6 +343,7 @@ impl<T> Writer<T> {
         if self.blocking_readers.len() >= 2 {
             coverage::hit(coverage::Event::WriteWaitedOnMultipleReaders);
         }
+        let mut backoff = Backoff::new();
         while !self.blocking_readers.is_empty() {
             #[cfg_attr(not(debug_assertions), expect(unused_mut))]
             let mut readers = self.readers.lock();
@@ -372,11 +373,13 @@ impl<T> Writer<T> {
                 }
                 keep
             });
+            // Dropping a Reader, which can end the wait, takes this lock.
+            drop(readers);
 
             if !self.blocking_readers.is_empty() {
                 #[cfg(any(loom, miri))]
                 coverage::hit(coverage::Event::WriteBlocked);
-                spin_loop();
+                backoff.snooze();
             }
         }
         #[cfg(debug_assertions)]
