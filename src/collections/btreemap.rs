@@ -37,11 +37,12 @@ pub trait BTreeMapWriteGuardExt<K, V>: WriteGuard<Table = BTreeMap<K, V>> {
         self.update_tables_closure(move |table| table.remove_entry(&key_like))
     }
 
-    fn append(&mut self, other: BTreeMap<K, V>)
+    fn append(&mut self, other: &mut BTreeMap<K, V>)
     where
         K: 'static + Ord + Clone + Send,
         V: 'static + Clone + Send,
     {
+        let other = std::mem::take(other);
         self.update_tables_with(other, |table, mut other| table.append(&mut other));
     }
 

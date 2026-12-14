@@ -43,10 +43,11 @@ pub trait BTreeSetWriteGuardExt<T>: WriteGuard<Table = BTreeSet<T>> {
         self.update_tables_closure(move |table| table.take(&value_like))
     }
 
-    fn append(&mut self, other: BTreeSet<T>)
+    fn append(&mut self, other: &mut BTreeSet<T>)
     where
         T: 'static + Ord + Clone + Send,
     {
+        let other = std::mem::take(other);
         self.update_tables_with(other, |table, mut other| table.append(&mut other));
     }
 
