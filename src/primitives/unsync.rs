@@ -46,9 +46,10 @@ struct Readers<T> {
     by_id: BTreeMap<u64, Arc<TableAndEpoch<T>>>,
     // A u64 so that it can't overflow in practice.
     next_id: u64,
-    // Set while the Writer waits for readers, for `writer_waits_on_this_thread`.
+    // The Writer's `blocking_readers` while it waits for them, for
+    // `writer_waits_on_this_thread`.
     #[cfg(debug_assertions)]
-    writer_waiting: bool,
+    waited_on: BlockingReaders,
 }
 
 impl<T> Readers<T> {
@@ -57,19 +58,22 @@ impl<T> Readers<T> {
             by_id: BTreeMap::new(),
             next_id: 0,
             #[cfg(debug_assertions)]
-            writer_waiting: false,
+            waited_on: BlockingReaders::default(),
         }
     }
 
-    /// Whether this thread holds a guard of one of these readers that is on
-    /// the standby table: its table is no longer its reader's.
+    /// Whether this thread holds a guard that a write waiting on `blocking`
+    /// waits for: a guard of a reader in `blocking`, still at the epoch
+    /// recorded there.
     #[cfg(debug_assertions)]
-    fn this_thread_holds_stale_guard(&self) -> bool {
-        holds_read_guard(|epoch, table| {
-            self.by_id.values().any(|reader| {
-                std::ptr::from_ref(&reader.epoch) as usize == epoch
-                    && reader.table.load(Ordering::Relaxed) as usize != table
-            })
+    fn this_thread_holds_guard_in(&self, blocking: &BlockingReaders) -> bool {
+        blocking.iter().any(|(id, &first_epoch_after_swap)| {
+            let Some(reader) = self.by_id.get(id) else {
+                return false;
+            };
+            let slot = std::ptr::from_ref(&reader.epoch) as usize;
+            holds_read_guard(|guard_slot, _| guard_slot == slot)
+                && reader.epoch.load(Ordering::Relaxed) == first_epoch_after_swap
         })
     }
 
@@ -347,10 +351,6 @@ impl<T> Writer<T> {
         while !self.blocking_readers.is_empty() {
             #[cfg_attr(not(debug_assertions), expect(unused_mut))]
             let mut readers = self.readers.lock();
-            #[cfg(debug_assertions)]
-            {
-                readers.writer_waiting = true;
-            }
             self.blocking_readers.retain(|id, first_epoch_after_swap| {
                 let epoch = match readers.by_id.get(id) {
                     None => {
@@ -373,6 +373,8 @@ impl<T> Writer<T> {
                 }
                 keep
             });
+            #[cfg(debug_assertions)]
+            readers.waited_on.clone_from(&self.blocking_readers);
             // Dropping a Reader, which can end the wait, takes this lock.
             drop(readers);
 
@@ -381,10 +383,6 @@ impl<T> Writer<T> {
                 coverage::hit(coverage::Event::WriteBlocked);
                 backoff.snooze();
             }
-        }
-        #[cfg(debug_assertions)]
-        {
-            self.readers.lock().writer_waiting = false;
         }
     }
 }
@@ -426,7 +424,7 @@ impl<T> AsLockHandle<T> {
     #[cfg(debug_assertions)]
     fn writer_waits_on_this_thread(&self) -> bool {
         let readers = self.reader.readers.lock();
-        readers.writer_waiting && readers.this_thread_holds_stale_guard()
+        readers.this_thread_holds_guard_in(&readers.waited_on)
     }
 
     #[cfg(not(debug_assertions))]
@@ -480,10 +478,13 @@ impl<T> AsLockHandle<T> {
         let writer: &mut Writer<_> = &mut mg;
         assert!(!writer.poisoned, "{POISONED}");
         #[cfg(debug_assertions)]
-        assert!(
-            !writer.readers.lock().this_thread_holds_stale_guard(),
-            "{STALE_READ_GUARD}"
-        );
+        {
+            let readers = writer.readers.lock();
+            assert!(
+                !readers.this_thread_holds_guard_in(&writer.blocking_readers),
+                "{STALE_READ_GUARD}"
+            );
+        }
 
         writer.await_standby_table_free();
 
