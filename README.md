@@ -13,7 +13,8 @@ Users of this crate face 2 choices:
    difference in practice is tiny.
 2. Primitives vs Collections - The crate offers prebuilt collections (e.g.
    `AsVec`) for common data types. Alternatively you can wrap any data using
-   the primitives yourself.
+   the primitives yourself, either for direct use or to build your own
+   collections.
 
 The cost of minimizing contention is:
 1. Memory - There are 2 copies of the data, so that one will always be free.

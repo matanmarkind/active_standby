@@ -295,8 +295,6 @@ fn write_waits_for_old_read_guard() {
     // but it swaps the tables so that `rg` now points to the standby table.
     aslock.write().update_tables_closure(|t| *t += 1);
 
-    // Relaxed: this flag only reports progress, and the final check comes
-    // after `join`, which orders the store before it.
     let wrote = Arc::new(AtomicBool::new(false));
     let writer = {
         let aslock = Arc::clone(&aslock);
