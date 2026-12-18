@@ -226,4 +226,4 @@ hide a race.
 - A new branch in the protocol gets a `coverage` event.
 - New shared state, or a new way to use a handle or guard, gets a row in the
   table in `Why these ops`, and an op if none reaches it, in both
-  `tests/loom.rs` and `tests/stress.rs`.
+  `programs/mod.rs` and `stress.rs`.

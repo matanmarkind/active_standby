@@ -12,7 +12,7 @@ use std::thread;
 #[cfg(miri)]
 use active_standby::coverage::{self, Event};
 
-/// Something a thread does with its own handle, as in `tests/loom.rs`.
+/// Something a thread does with its own handle, as in `programs/mod.rs`.
 /// `Reclone` and `MoveHandle` add no race to sync (see tests/README.md), but
 /// cost little here.
 #[derive(Clone, Copy)]
