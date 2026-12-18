@@ -93,3 +93,13 @@ checks above. It has shaped the code that ships too:
   of using `SeqCst` accesses, which loom
   [doesn't model](https://github.com/tokio-rs/loom/issues/180), so that the
   loom models check the orderings production relies on.
+
+# Releasing
+
+1. Bump the version in `Cargo.toml`.
+2. Update the benchmarks via `benches/record.sh`; update `README.md`, `lib.rs`,
+  and `benches/README.md`.
+3. Run `tests_script.sh`, `genmc.yml`, and `nightly.yml`.
+4. Merge to main.
+5. cargo publish.
+6. Tag the commit: `vX.Y.Z`
