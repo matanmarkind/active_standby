@@ -1,11 +1,17 @@
 //! The programs the loom models (tests/loom.rs) run, how they are generated,
-//! and how a thread runs them.
+//! and how a thread runs them. tests/genmc.rs runs the same programs on std's
+//! threads.
+
+// Each test that includes this module uses only part of it.
+#![allow(dead_code)]
 
 use active_standby::UpdateTables;
-use loom::sync::Arc;
-use loom::thread;
+#[cfg(loom)]
+use loom::{sync::Arc, thread};
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
+#[cfg(not(loom))]
+use std::{sync::Arc, thread};
 
 /// Something a thread does with its own handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

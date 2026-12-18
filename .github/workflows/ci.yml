@@ -43,6 +43,11 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
         env:
           RUSTFLAGS: --cfg loom
+      # The GenMC build also swaps in different code, and --all-targets leaves out
+      # tests/genmc.rs (test = false). genmc.yml runs them only before a release.
+      - run: cargo clippy --lib --test genmc -- -D warnings
+        env:
+          RUSTFLAGS: --cfg genmc
 
   fmt:
     name: Rustfmt
