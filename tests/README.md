@@ -7,12 +7,14 @@ programs from a small set of ops instead. That turns "did we think of the
 scenario?" into "can the ops reach every piece of shared state, from every
 thread the API allows?", which `Why these ops` answers for each primitive.
 
-Two engines run the ops, since each sees what the other can't:
+Three engines run the ops, since each sees what the others can't:
 - loom - explores every interleaving of a small program, but only sees what
   the code is instrumented for. It checks the protocol.
 - stress - loops threads over every op on one lock, so that Miri and the
   sanitizers see their accesses overlap. Miri checks Rust's aliasing rules,
   but only on the schedules a run takes.
+- GenMC - explores every execution of loom's smallest programs on the
+  uninstrumented code, to check that loom's model of it missed nothing.
 
 Most of these tests run in CI, and can be run locally (included in
 `tests_script.sh`).
@@ -165,6 +167,26 @@ There are 3 tiers of testing, named `<primitive>::<tier>`:
 
 If a bug is found in a larger scope it must be investigated and this may lead
 to changing the scope for `exhaustive_fast`.
+
+## GenMC
+
+Loom checks a model of the code: its own types swapped in, the tables seen
+only through `TrackedCell`, a bound on preemptions, and a memory model with gaps
+(e.g. it treats SeqCst accesses as AcqRel). Miri's
+[GenMC mode](https://github.com/rust-lang/miri/blob/master/doc/genmc.md)
+explores every execution the Rust memory model allows on the uninstrumented
+code, and reports a reader and the writer using a table at once as a data race.
+It runs the `exhaustive_fast` programs (`genmc.rs`), so if it finds nothing,
+there was nothing in them that loom missed.
+
+It can't replace loom: it takes hours where loom takes milliseconds, and a wait
+whose check fails ends that execution, so it only checks that some execution of
+each program finishes, not that every one does. Its build uses std's `Mutex` in
+place of parking_lot's, whose spinning multiplies the executions past what
+GenMC can finish, and runs in release, as the sanitizers do.
+
+It needs Miri built from source with GenMC, as the `miri` toolchain. genmc.yml
+builds it and runs `genmc.sh`, before each release.
 
 # Stress
 

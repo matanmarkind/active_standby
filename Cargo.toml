@@ -38,6 +38,12 @@ name = "miri_mutants"
 harness = false
 test = false
 
+# Needs Miri built with GenMC, so only through `tests/genmc.sh`.
+[[test]]
+name = "genmc"
+harness = false
+test = false
+
 [[bench]]
 name = "bench"
 harness = false
@@ -57,7 +63,7 @@ loom = "0.7.3"
 generator = ">=0.8, <0.8.14"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(genmc)'] }
 
 [lints.clippy]
 # Warn, not deny, so local builds still work mid-change; CI runs clippy with

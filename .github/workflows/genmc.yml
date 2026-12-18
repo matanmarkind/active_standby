@@ -1,0 +1,40 @@
+name: GenMC
+
+# Loom's FAST programs under Miri's GenMC mode (see "GenMC" in tests/README.md).
+# Too slow for every push, so it runs before each release, and when the
+# workflow or its scripts change.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/genmc.yml
+      - tests/genmc.*
+
+# A new push to the same branch/PR cancels the run already in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # rustup's Miri is built without GenMC, so this builds Miri from source, at
+  # this commit.
+  MIRI_COMMIT: 9d859fcae8050ac5b949d64053349aee8e5b9b06
+
+jobs:
+  genmc:
+    name: GenMC
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install --locked rustup-toolchain-install-master
+      # Installs the `miri` toolchain that genmc.sh runs on.
+      - run: |
+          git clone --quiet https://github.com/rust-lang/miri "$RUNNER_TEMP/miri"
+          cd "$RUNNER_TEMP/miri"
+          git checkout --quiet "$MIRI_COMMIT"
+          ./miri toolchain
+          ./miri install --features=genmc
+      - run: tests/genmc.sh "$(nproc)"

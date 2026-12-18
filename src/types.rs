@@ -13,14 +13,21 @@ pub(crate) use std::sync::Arc;
 #[cfg(not(loom))]
 pub(crate) use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, AtomicUsize, Ordering, fence};
 
-// Wrap Mutex since loom and parking_lot have different APIs (loom poisons on error).
+// Wrap Mutex since loom's, std's and parking_lot's have different APIs (loom's
+// and std's poison on error).
 #[cfg(loom)]
 type InnerMutex<T> = loom::sync::Mutex<T>;
 #[cfg(loom)]
 type InnerMutexGuard<'a, T> = loom::sync::MutexGuard<'a, T>;
-#[cfg(not(loom))]
+// GenMC treats locking std's Mutex as one operation, but explores every atomic
+// in parking_lot's spinning and parking, more executions than it can finish.
+#[cfg(genmc)]
+type InnerMutex<T> = std::sync::Mutex<T>;
+#[cfg(genmc)]
+type InnerMutexGuard<'a, T> = std::sync::MutexGuard<'a, T>;
+#[cfg(not(any(loom, genmc)))]
 type InnerMutex<T> = parking_lot::Mutex<T>;
-#[cfg(not(loom))]
+#[cfg(not(any(loom, genmc)))]
 type InnerMutexGuard<'a, T> = parking_lot::MutexGuard<'a, T>;
 
 pub(crate) const REENTRANT: &str =
@@ -110,7 +117,7 @@ impl<T> Mutex<T> {
     /// Rechecks `would_deadlock` every millisecond while waiting, since the
     /// holder may only start waiting on this thread after we start waiting on
     /// it.
-    #[cfg(all(debug_assertions, not(loom)))]
+    #[cfg(all(debug_assertions, not(any(loom, genmc))))]
     fn acquire(&self, would_deadlock: impl Fn() -> bool) -> InnerMutexGuard<'_, T> {
         loop {
             if let Some(inner) = self.inner.try_lock_for(std::time::Duration::from_millis(1)) {
@@ -120,11 +127,11 @@ impl<T> Mutex<T> {
         }
     }
 
-    #[cfg(not(all(debug_assertions, not(loom))))]
+    #[cfg(not(all(debug_assertions, not(any(loom, genmc)))))]
     fn acquire(&self, _would_deadlock: impl Fn() -> bool) -> InnerMutexGuard<'_, T> {
-        #[cfg(loom)]
+        #[cfg(any(loom, genmc))]
         return self.inner.lock().unwrap();
-        #[cfg(not(loom))]
+        #[cfg(not(any(loom, genmc)))]
         return self.inner.lock();
     }
 
@@ -135,9 +142,9 @@ impl<T> Mutex<T> {
     }
 
     pub fn get_mut(&mut self) -> &mut T {
-        #[cfg(loom)]
+        #[cfg(any(loom, genmc))]
         return self.inner.get_mut().unwrap();
-        #[cfg(not(loom))]
+        #[cfg(not(any(loom, genmc)))]
         return self.inner.get_mut();
     }
 }
@@ -163,6 +170,13 @@ impl<T> std::ops::DerefMut for MutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.inner
     }
+}
+
+#[cfg(genmc)]
+unsafe extern "Rust" {
+    // Blocks the calling thread, ending the execution, if `condition` is
+    // false.
+    fn miri_genmc_assume(condition: bool);
 }
 
 /// How a writer waits for readers to leave a table. That usually takes
@@ -192,7 +206,14 @@ impl Backoff {
         // switch threads.
         #[cfg(loom)]
         spin_loop();
-        #[cfg(not(loom))]
+        // SAFETY: In release builds a failed check only reads, and what ends
+        // the wait stays true (epochs only grow, and ids aren't reused), so
+        // the execution in which the first check passes covers this one.
+        #[cfg(genmc)]
+        unsafe {
+            miri_genmc_assume(false);
+        }
+        #[cfg(not(any(loom, genmc)))]
         {
             /// Steps that are a single spin hint (std's locks also spin 100).
             const SPIN_STEPS: u32 = 100;
